@@ -98,17 +98,19 @@ fn find() -> Option<Slider> {
 // Run potentially slow accessibility calls off the playback and renderer threads.
 // No background inspection when the volume panel is closed.
 pub fn start(proxy:tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSender<(u64,Option<u8>)> {
-    let (tx,rx)=sync_channel::<(u64,Option<u8>)>(2);
+    let (tx,rx)=sync_channel::<(u64,Option<u8>)>(64);
     std::thread::spawn(move || {
         let initialized=unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
         let mut slider:Option<Slider>=None;
         let mut epoch=0;
         loop {
-            let (n,target)=match rx.recv_timeout(std::time::Duration::from_secs(4)) {
+            let job=match rx.recv_timeout(std::time::Duration::from_secs(4)) {
                 Ok(job)=>job,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{slider=None; continue;}
                 Err(_)=>break,
             };
+            // A drag sends many levels. Skip to the newest so Spotify tracks the thumb.
+            let (n,target)=newest(job,rx.try_iter());
             if epoch!=n {slider=None; epoch=n;}
             if initialized && slider.is_none() {slider=find();}
             let value=slider.as_ref().and_then(|s|s.access(target));
@@ -117,6 +119,22 @@ pub fn start(proxy:tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSender
         }
     });
     tx
+}
+
+// Newest job wins, but a pending read never hides a newer level the user picked.
+fn newest(mut job:(u64,Option<u8>), pending:impl Iterator<Item=(u64,Option<u8>)>) -> (u64,Option<u8>) {
+    for next in pending {
+        if next.1.is_some() || next.0!=job.0 || job.1.is_none() { job=next; }
+    }
+    job
+}
+
+#[test]
+fn drags_collapse_to_the_newest_level() {
+    assert_eq!(newest((1,Some(10)),[(1,Some(20)),(1,Some(30))].into_iter()),(1,Some(30)));
+    assert_eq!(newest((1,Some(30)),[(1,None)].into_iter()),(1,Some(30)));
+    assert_eq!(newest((1,None),[(1,Some(40)),(1,None)].into_iter()),(1,Some(40)));
+    assert_eq!(newest((1,Some(30)),[(2,None)].into_iter()),(2,None));
 }
 
 #[test]
