@@ -5,6 +5,7 @@ mod lyrics;
 mod native;
 mod page;
 mod search;
+mod spotify_lyrics;
 mod worker;
 
 use media::{Control, Output};
@@ -34,6 +35,7 @@ enum Action {
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
     Refocus,
+    SpotifyLyrics(spotify_lyrics::State),
 }
 
 struct Host {
@@ -50,6 +52,12 @@ struct Host {
     track: Option<(String,String)>,
     // Lyrics stay on across page rebuilds until the person turns them off.
     lyrics_on: bool,
+    // Spotify Desktop's own lyrics, read while the lyrics pane is open.
+    spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
+    spotify_wanted: bool,
+    spotify_lines: spotify_lyrics::Timing,
+    // Last known playback clock: position, playing, when it was received, duration.
+    clock: (u64, bool, Instant, u64),
 }
 
 impl Host {
@@ -67,6 +75,7 @@ impl Host {
     }
 
     fn sleep(&mut self, manual: bool) {
+        self.want_spotify(false);
         self.window.set_visible(false);
         self.view.take();
         self.track = None;
@@ -82,6 +91,19 @@ impl Host {
         } else if let Some(tx) = &self.tx {
             let _ = tx.send(Request::Visible(self.epoch, true));
         }
+    }
+
+    fn want_spotify(&mut self, on: bool) {
+        if self.spotify_wanted == on { return; }
+        self.spotify_wanted = on;
+        self.spotify_lines.reset();
+        if let Some(tx) = &self.spotify_tx { let _ = tx.send(on); }
+    }
+
+    fn position(&self) -> u64 {
+        let (at, playing, when, duration) = self.clock;
+        let now = if playing { at + when.elapsed().as_millis() as u64 } else { at };
+        if duration > 0 { now.min(duration) } else { now }
     }
 
     fn script(&self, script: &str) {
@@ -116,8 +138,13 @@ impl Host {
                 } else if self.ready {
                     self.connected = true;
                     self.idle = None;
+                    if v["type"]=="timeline_tick" {
+                        let p=&v["payload"];
+                        self.clock=(p["positionMs"].as_u64().unwrap_or(0),p["playing"].as_bool().unwrap_or(false),Instant::now(),self.clock.3);
+                    }
                     if v["type"]=="track_updated" {
                         let p=&v["payload"];
+                        self.clock.3=p["durationMs"].as_u64().unwrap_or(0);
                         self.track=lyrics::query(p).map(|q|(p["trackId"].as_str().unwrap_or("").to_owned(),q));
                     }
                     self.script(&format!("deliver({v})"));
@@ -168,7 +195,12 @@ fn main() {
         idle: None,
         track: None,
         lyrics_on: false,
+        spotify_tx: None,
+        spotify_wanted: false,
+        spotify_lines: Default::default(),
+        clock: (0, false, Instant::now(), 0),
     };
+    if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
@@ -229,6 +261,8 @@ fn main() {
                 s if s.starts_with("spotify:") && !smoke => {
                     if !native::open_spotify(&s[8..]) { app.script("notify('Could not open Spotify')"); }
                 }
+                "spotify-lyrics:on" if !smoke => app.want_spotify(true),
+                "spotify-lyrics:off" => app.want_spotify(false),
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("height:") => {
                     if let Ok(height) = s[7..].parse::<u32>() {
@@ -262,6 +296,26 @@ fn main() {
             Event::UserEvent(Action::Volume(n,level)) if n==app.epoch && app.connected => {
                 app.script(&format!("setSpotifyVolume({})",serde_json::json!(level)));
             }
+            Event::UserEvent(Action::SpotifyLyrics(state)) if app.spotify_wanted && app.ready => match state {
+                spotify_lyrics::State::Lines(page) => {
+                    if let Some(id)=app.track.as_ref().map(|t| t.0.clone()) {
+                        // Spotify's highlight shows up a moment after the line starts.
+                        let at=app.position().saturating_sub(250);
+                        let fresh=app.spotify_lines.update(&id,page,at,app.clock.3,Instant::now());
+                        if let Some(rows)=fresh {
+                            app.script("window.spotifyLyrics?.(true)");
+                            app.media(Output::Event(lyrics::event(&id,rows)));
+                        }
+                    }
+                }
+                spotify_lyrics::State::Off(why) => {
+                    app.spotify_lines.reset();
+                    let closed=why==spotify_lyrics::CLOSED;
+                    app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
+                }
+            },
+            // LRCLIB is only the fallback while Spotify's own lyrics are showing.
+            Event::UserEvent(Action::Lyrics(..)) if app.spotify_lines.active() => {}
             Event::UserEvent(Action::Lyrics(n,id,lines)) if n==app.epoch && app.ready &&
                 app.track.as_ref().is_some_and(|(current,_)| *current==id) => {
                 match lines {
