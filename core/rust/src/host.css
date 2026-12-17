@@ -1,0 +1,25 @@
+body { background:#101215; overflow:hidden; user-select:none }
+main, #waiting { width:100%; height:100vh; border-radius:0 }
+header, #waiting { cursor:move }
+header { min-height:88px; padding-right:16px }
+img { -webkit-user-drag:none }
+button, input { -webkit-app-region:no-drag; app-region:no-drag }
+#closeWaves {
+  position:fixed; top:6px; right:7px; width:26px; height:26px; z-index:2;
+  font:18px/1 "Segoe UI",sans-serif; background:#101215bf; color:white;
+  opacity:0; transition:opacity .12s;
+}
+body:hover #closeWaves, #closeWaves:focus-visible { opacity:1 }
+#closeWaves:hover { background:#a52b35 }
+#notice {
+  position:fixed; left:50%; bottom:12px; transform:translateX(-50%);
+  background:#101215ef; color:white; padding:6px 12px; border-radius:14px;
+  pointer-events:none; font-size:12px; white-space:nowrap;
+}
+#categories, #catalog, #save, .actions, #repeat, #shuffle, #library, #sound { display:none !important }
+nav { max-width:212px }
+main[hidden], #waiting[hidden] { display:none }
+#waiting { color:#eff3ff; padding:24px; line-height:1.5 }
+#waiting strong { display:block; font-size:19px; margin-bottom:8px }
+#notice { z-index:4 }
+#settings, #appearance { display:none !important }

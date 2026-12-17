@@ -17,4 +17,3 @@ wry = "=0.53.5"
 strip = true
 opt-level = "s"
 panic = "abort"
-
