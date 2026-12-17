@@ -43,6 +43,8 @@ struct Host {
     connected: bool,
     idle: Option<Instant>,
     track: Option<(String,String)>,
+    // Lyrics stay on across page rebuilds until the person turns them off.
+    lyrics_on: bool,
 }
 
 impl Host {
@@ -156,6 +158,7 @@ fn main() {
         connected: false,
         idle: None,
         track: None,
+        lyrics_on: false,
     };
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
@@ -189,6 +192,8 @@ fn main() {
                         }
                     }
                 }
+                "lyrics:on" => app.lyrics_on = true,
+                "lyrics:off" => app.lyrics_on = false,
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
@@ -214,6 +219,7 @@ fn main() {
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.window.set_visible(true);
+                    if app.lyrics_on { app.script("window.resumeLyrics?.()"); }
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
