@@ -6,6 +6,18 @@ body { margin:0; font: 15px "Segoe UI",sans-serif; background:#101215 }
 #volume { flex:1; min-width:0; margin:0 }
 #mute { width:66px; border-radius:16px; height:32px; font-weight:600; background:color-mix(in srgb,currentColor 12%,transparent) }
 output { font-size:13px; font-variant-numeric:tabular-nums; width:40px; text-align:right }
+#save.saved { color:#102719; background:#78ef9b }
+#save.saved circle { display:none }
+dialog { width:min(92vw,310px); padding:18px; border:0; border-radius:16px; background:var(--paper); color:var(--ink); box-shadow:0 8px 32px #0005 }
+dialog::backdrop { background:#0008 }
+dialog strong { display:block; font-size:18px; overflow-wrap:anywhere }
+dialog small { display:block; margin:4px 0 12px }
+dialog label { display:flex; gap:12px; align-items:center; cursor:pointer; padding:9px 0 }
+dialog input { appearance:auto; width:18px; height:18px; margin:0; accent-color:#14773a }
+dialog form div { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
+dialog button { width:80px; border-radius:24px; font-weight:600 }
+dialog button[value=done] { background:var(--ink); color:var(--paper) }
+@media (max-width:360px) { header:has(#save) { gap:5px } }
 main {
   --paper:#253747; --ink:white;
   background:var(--paper); color:var(--ink);
