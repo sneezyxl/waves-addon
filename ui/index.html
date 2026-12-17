@@ -17,15 +17,20 @@
   </div>
   <div id="player">
   <header>
-    <img alt="" width="88" height="88">
+    <img alt="" width="88" height="88" hidden>
     <section>
       <h1></h1>
       <div id="artist"></div>
       <div id="album"></div>
     </section>
+    <div class="tools">
     <button id="save" aria-label="Save to Liked Songs or playlists" aria-expanded="false" aria-controls="library">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M7 12h10M12 7v10"/></svg>
     </button>
+    <button id="settings" aria-label="Appearance settings" title="Appearance settings" aria-expanded="false" aria-controls="appearance">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 2-.6 2.5-2 .9-2.3-1.2-2 3.6L5 9.5v5l-1.9 1.7 2 3.6 2.3-1.2 2 .9L10 22h4l.6-2.5 2-.9 2.3 1.2 2-3.6-1.9-1.7v-5l1.9-1.7-2-3.6-2.3 1.2-2-.9L14 2z"/></svg>
+    </button>
+    </div>
     <div class="actions">
     <button id="expand" aria-controls="lyrics" aria-expanded="false" title="Show lyrics" aria-label="Show lyrics">
       <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
@@ -50,6 +55,19 @@
     <input id="volume" type="range" min="0" max="100" value="70" aria-label="Preview volume">
     <output for="volume"></output>
   </div>
+  <div id="appearance" role="group" aria-label="Appearance" hidden>
+    <div id="themes" role="group" aria-label="Background">
+      <button value="album">Album art</button>
+      <button value="light">Light</button>
+      <button value="dark">Dark</button>
+      <button value="system">System</button>
+      <button value="glass">Glass</button>
+    </div>
+    <label id="glass-options" hidden>Density
+      <input id="density" type="range" min="0" max="100" value="50">
+      <output for="density"></output>
+    </label>
+  </div>
   <form id="library" aria-labelledby="library-title" hidden>
       <strong id="library-title">Save to</strong>
       <small>Preview only · Saved on this device</small>
@@ -70,6 +88,7 @@
     <div id="search-status" role="status"></div>
     <div id="results"></div>
   </div>
+  <img id="frost" alt="" hidden>
 </main>
 <script src="player.js"></script>
 <script src="preview.js"></script>
