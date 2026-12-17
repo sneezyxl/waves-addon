@@ -128,3 +128,13 @@ fn spotify_links_only() {
     assert!(destination("https://example.org").is_none());
     assert_eq!(destination("search:A & B").unwrap(),"spotify:search:A%20%26%20B");
 }
+
+// Smoke-test both sides of the Wry 0.53.5 container lifecycle.
+pub fn has_webview(window: &Window) -> bool {
+    let RawWindowHandle::Win32(h) = window.window_handle().unwrap().as_raw() else {
+        return false;
+    };
+    unsafe {
+        !FindWindowExW(h.hwnd.get() as _, null_mut(), wide("WRY_WEBVIEW").as_ptr(), null()).is_null()
+    }
+}

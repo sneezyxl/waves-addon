@@ -27,5 +27,15 @@ pub fn create(
         .with_ipc_handler(move |request| {
             let _ = proxy.send_event(Action::Page(generation, request.body().clone()));
         })
-        .build(window)
+        // Wry owns and destroys the native container in child mode.
+        .with_bounds(bounds(window))
+        .build_as_child(window)
+}
+
+pub fn bounds(window: &Window) -> wry::Rect {
+    let size=window.inner_size();
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(0,0).into(),
+        size: wry::dpi::PhysicalSize::new(size.width,size.height).into(),
+    }
 }
