@@ -15,6 +15,7 @@ try {
     Remove-Item -LiteralPath $log
     if ($smoke.ExitCode -ne 0) { throw "WebView2 smoke failed ($($smoke.ExitCode))" }
     Write-Host 'WebView2 startup, playback, disconnect and reconnect passed.'
+    & ./bench/compare.ps1
 } finally {
     Pop-Location
 }

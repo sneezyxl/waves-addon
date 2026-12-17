@@ -113,7 +113,17 @@ internal sealed class Desktop : Form
             web.Settings.AreHostObjectsAllowed = false;
             web.NewWindowRequested += (_, args) => args.Handled = true;
             web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
-            byte[] page = System.Text.Encoding.UTF8.GetBytes(PlayerPage.Build());
+            var bench = Environment.GetEnvironmentVariable("WAVES_BENCH") == "1";
+            string markup = PlayerPage.Build();
+            if (bench)
+            {
+                markup = markup.Replace("</html>", "<script>" + File.ReadAllText("workload.js") + "</script></html>");
+                File.WriteAllText("page.html", markup);
+                web.WebMessageReceived += (_, args) => {
+                    if (args.WebMessageAsJson == "\"ready\"") File.WriteAllText("ready.txt", "ready");
+                };
+            }
+            byte[] page = System.Text.Encoding.UTF8.GetBytes(markup);
             web.AddWebResourceRequestedFilter(Origin, CoreWebView2WebResourceContext.Document);
             web.WebResourceRequested += (_, args) =>
             {
@@ -134,6 +144,7 @@ internal sealed class Desktop : Form
                     "[location.href,typeof makePlayer,document.scripts.length,document.body.innerText.slice(0,100),window.pageError]"));
                 throw new InvalidDataException("Player bridge initialization failed.");
             }
+            if (bench) return;
             if (smoke)
             {
                 await Smoke();
