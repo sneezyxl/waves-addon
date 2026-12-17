@@ -78,7 +78,43 @@ repeatButton.onclick = () => {
   repeatButton.setAttribute('aria-pressed',String(!!repeat))
   repeatButton.title = repeatButton.ariaLabel = ['Repeat off','Repeat all','Repeat one'][repeat]
 }
-document.querySelectorAll('button').forEach(button => button.title = button.ariaLabel)
+document.querySelectorAll('button[aria-label]').forEach(button => button.title = button.ariaLabel)
+
+// Local until the host can report and change Spotify volume.
+const speaker = document.querySelector('#speaker')
+const sound = document.querySelector('#sound')
+const volume = document.querySelector('#volume')
+const mute = document.querySelector('#mute')
+let lastAudible = volume.valueAsNumber
+function updateVolume() {
+  const level = volume.valueAsNumber
+  if (level) lastAudible = level
+  const label = level + '%'
+  volume.style.setProperty('--progress', label)
+  volume.setAttribute('aria-valuetext', label)
+  sound.querySelector('output').value = label
+  mute.textContent = level ? 'Mute' : 'Unmute'
+  speaker.title = speaker.ariaLabel = 'Preview volume ' + label
+  document.querySelector('#waves').setAttribute('d', !level ? 'M16 10l5 5m0-5-5 5' :
+    'M16 9q3 3 0 6' + (level > 50 ? 'M19 6q6 6 0 12' : ''))
+}
+speaker.onclick = () => {
+  sound.hidden = !sound.hidden
+  speaker.setAttribute('aria-expanded', String(!sound.hidden))
+  if (!sound.hidden) volume.focus()
+}
+sound.onkeydown = event => {
+  if (event.key === 'Escape') {
+    speaker.click()
+    speaker.focus()
+  }
+}
+volume.oninput = updateVolume
+mute.onclick = () => {
+  volume.value = volume.valueAsNumber ? 0 : lastAudible
+  updateVolume()
+}
+updateVolume()
 loadTrack()
 setInterval(() => {
   if (!playing) return

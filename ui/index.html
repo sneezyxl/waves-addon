@@ -12,9 +12,14 @@
       <div id="artist"></div>
       <div id="album"></div>
     </section>
+    <div class="actions">
     <button id="expand" aria-controls="lyrics" aria-expanded="false" title="Show lyrics" aria-label="Show lyrics">
       <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
     </button>
+    <button id="speaker" aria-label="Volume" aria-expanded="false" aria-controls="sound">
+      <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path id="waves"/></svg>
+    </button>
+    </div>
   </header>
   <div id="lyrics" hidden tabindex="0" role="region" aria-label="Synced lyrics"></div>
   <input type="range" min="0" value="0" step="1" aria-label="Seek">
@@ -26,6 +31,11 @@
     <button id="next" aria-label="Next track"><svg viewBox="0 0 24 24" class="solid"><path d="M17 4h3v16h-3zM4 4l13 8-13 8z"/></svg></button>
     <button id="repeat" aria-label="Repeat" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 11V9q0-4 4-4h13l-3-3m3 3-3 3M21 13v2q0 4-4 4H4l3 3m-3-3 3-3"/></svg></button>
   </nav>
+  <div id="sound" hidden>
+    <button id="mute">Mute</button>
+    <input id="volume" type="range" min="0" max="100" value="70" aria-label="Preview volume">
+    <output for="volume"></output>
+  </div>
 </main>
 <script src="player.js"></script>
 <script src="preview.js"></script>

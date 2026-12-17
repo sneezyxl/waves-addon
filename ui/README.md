@@ -3,6 +3,9 @@
 Open index.html in Edge. Press play to simulate playback and use the microphone
 to expand or collapse synced lyrics. Skip twice to try a track without lyrics.
 The preview uses original generated covers and sample text. It produces no audio.
+Click the speaker to show the volume slider. Unmute restores the previous
+level. Volume is simulated until the IPC contract supports reading and
+setting Spotify volume.
 
 No build or package installation is required. Run these checks from ui/ with
 Node 22+ and Edge installed (set EDGE to override the executable path).

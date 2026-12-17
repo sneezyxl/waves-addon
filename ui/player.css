@@ -1,5 +1,11 @@
 ﻿* { box-sizing: border-box }
 body { margin:0; font: 15px "Segoe UI",sans-serif; background:#101215 }
+.actions { display:grid; gap:6px }
+#speaker[aria-expanded=true] { background:var(--ink); color:var(--paper) }
+#sound:not([hidden]) { display:flex; align-items:center; gap:12px; margin-top:12px }
+#volume { flex:1; min-width:0; margin:0 }
+#mute { width:66px; border-radius:16px; height:32px; font-weight:600; background:color-mix(in srgb,currentColor 12%,transparent) }
+output { font-size:13px; font-variant-numeric:tabular-nums; width:40px; text-align:right }
 main {
   --paper:#253747; --ink:white;
   background:var(--paper); color:var(--ink);

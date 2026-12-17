@@ -13,7 +13,18 @@ function browserTest() {
   function check(ok,message) { if (!ok) throw Error(message) }
   try {
     check(get('h1').textContent==='Tides' && get('img').naturalWidth,'art and title')
+    const slider = get('#volume')
+    get('#speaker').click()
+    check(!get('#sound').hidden,'show volume')
+    slider.value = 34
+    slider.oninput()
+    get('#mute').click()
+    check(slider.value==='0' && get('output').value==='0%','mute')
     get('#expand').click()
+    get('#mute').click()
+    check(slider.value==='34' && ms===12500,'restore volume without seeking')
+    get('#speaker').click()
+    check(get('#sound').hidden,'hide volume')
     check(get('p[aria-current]').textContent==='The tide rolls in','active line')
     get('#play').click()
     check(playing,'play')
