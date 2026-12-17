@@ -2,6 +2,15 @@
 (() => {
   const panel = document.querySelector('main')
   const waiting = document.getElementById('waiting')
+  document.querySelector('#closeWaves').onclick = () => window.close()
+  const notice = document.querySelector('#notice')
+  let timeout
+  window.showNotice = text => {
+    clearTimeout(timeout)
+    notice.textContent = text
+    notice.hidden = false
+    timeout = setTimeout(() => { notice.hidden = true }, 1800)
+  }
   const receive = makePlayer(command => {
     if (!panel.hidden) window.chrome.webview.postMessage(command)
   })

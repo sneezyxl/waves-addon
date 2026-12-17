@@ -9,8 +9,6 @@ internal sealed class Desktop : Form
 {
     private const string Origin = "https://waves.invalid/index.html";
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(16,18,21) };
-    private readonly Label status = new() { Dock = DockStyle.Top, Height = 30, Text = "  Waves   ·   Starting…",
-        ForeColor = Color.White, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
     private readonly bool smoke;
     private readonly Spotify spotify;
@@ -45,12 +43,13 @@ internal sealed class Desktop : Form
         Result = smoke ? 1 : 0;
         Text = "Waves";
         BackColor = Color.FromArgb(16,18,21);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
+        FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
         TopMost = !smoke;
         StartPosition = FormStartPosition.Manual;
         Controls.Add(view);
-        Controls.Add(status);
+        ClientSize = new Size(390, 228);
+        ClipToCard();
         spotify = new Spotify(text => {
             if (IsDisposed) return;
             if (text == null && connected) ShowWaiting();
@@ -59,14 +58,41 @@ internal sealed class Desktop : Form
         timer.Tick += async (_, _) => await Poll();
     }
 
+    private void ClipToCard()
+    {
+        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        using var path = new System.Drawing.Drawing2D.GraphicsPath();
+        int diameter = Math.Min(LogicalToDeviceUnits(40), Math.Min(ClientSize.Width, ClientSize.Height));
+        int right = ClientSize.Width - diameter;
+        int bottom = ClientSize.Height - diameter;
+        path.AddArc(0, 0, diameter, diameter, 180, 90);
+        path.AddArc(right, 0, diameter, diameter, 270, 90);
+        path.AddArc(right, bottom, diameter, diameter, 0, 90);
+        path.AddArc(0, bottom, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        Region = new Region(path);
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        ClipToCard();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ClientSize = LogicalToDeviceUnits(new Size(390, 228));
+        ClipToCard();
+    }
+
     protected override bool ShowWithoutActivation => true;
 
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
         var work = Screen.FromControl(this).WorkingArea;
-        status.Height = LogicalToDeviceUnits(30);
-        ClientSize = LogicalToDeviceUnits(new Size(390, 274));
+        ClientSize = LogicalToDeviceUnits(new Size(390, 228));
         Location = new Point(Math.Max(work.Left, work.Right - Width - 24), work.Top + 32);
         try
         {
@@ -78,6 +104,8 @@ internal sealed class Desktop : Form
             await view.EnsureCoreWebView2Async(environment);
             if (IsDisposed) return;
             var web = view.CoreWebView2;
+            web.Settings.IsNonClientRegionSupportEnabled = true;
+            web.WindowCloseRequested += (_, _) => BeginInvoke(new Action(Close));
             web.Settings.AreDevToolsEnabled = false;
             web.Settings.AreDefaultContextMenusEnabled = false;
             web.Settings.IsZoomControlEnabled = false;
@@ -113,7 +141,7 @@ internal sealed class Desktop : Form
                 Close();
                 return;
             }
-            Hint();
+            if (!registered) Notice("Ctrl+Alt+W unavailable");
             timer.Start();
             await Poll();
         }
@@ -136,8 +164,11 @@ internal sealed class Desktop : Form
         }
     }
 
-    private void Hint() => status.Text = !registered ? "  Player ready   ·   Ctrl+Alt+W unavailable" :
-        locked ? "  Click-through   ·   Ctrl+Alt+W to unlock" : "  Ctrl+Alt+W   ·   Toggle click-through";
+    private void Notice(string text)
+    {
+        if (!IsDisposed && view.CoreWebView2 is { } web)
+            _ = web.ExecuteScriptAsync($"window.showNotice?.({System.Text.Json.JsonSerializer.Serialize(text)})");
+    }
 
     protected override void WndProc(ref Message m)
     {
@@ -155,7 +186,7 @@ internal sealed class Desktop : Form
                 SetStyle(Handle, Style, flags & ~0x08000020);
                 Opacity = 1;
             }
-            Hint();
+            Notice(locked ? "Click-through on · Ctrl+Alt+W to unlock" : "Controls unlocked");
             return;
         }
         base.WndProc(ref m);
@@ -189,8 +220,8 @@ internal sealed class Desktop : Form
             bool accepted = command == null || await spotify.Execute(command.Value);
             await spotify.Refresh();
             if (IsDisposed) return;
-            if (failures > 0 || command != null) Hint();
-            if (!accepted) status.Text = "  Spotify can't use this control right now";
+            if (failures > 0 && connected) Notice("Connected");
+            if (!accepted) Notice("Spotify can't use this control right now");
             failures = 0;
             timer.Interval = 1000;
         }
@@ -198,7 +229,7 @@ internal sealed class Desktop : Form
         {
             if (IsDisposed) return;
             spotify.Recover(ex);
-            status.Text = "  Reconnecting to Windows media controls…";
+            if (failures == 0) Notice("Reconnecting to Windows media controls…");
             timer.Interval = 1000 << Math.Min(++failures, 3);
         }
         finally { busy = false; }
@@ -218,11 +249,18 @@ internal sealed class Desktop : Form
             Console.Error.WriteLine(await view.CoreWebView2.ExecuteScriptAsync("document.body.innerText.slice(0,300)"));
             throw new InvalidDataException(expression);
         }
+        if (FormBorderStyle != FormBorderStyle.None || ClientSize != Size ||
+            Region == null || Region.IsVisible(0, 0) || !Region.IsVisible(Width / 2, Height / 2) ||
+            view.Bounds != ClientRectangle)
+            throw new InvalidDataException("Window chrome or incorrect clipping.");
         await Expect("document.querySelector('main').hidden");
+        await Expect("getComputedStyle(document.querySelector('#closeWaves')).webkitAppRegion === 'no-drag'");
         for (int pass = 0; pass < 2; pass++)
         {
             foreach (var line in clock.Update(sample, 0)) Send(line);
             await Expect("!document.querySelector('main').hidden && document.querySelector('h1').textContent === 'Tides' && document.querySelector('input').value === '12500'");
+            await Expect("document.querySelector('main').getBoundingClientRect().height === innerHeight && document.querySelector('main').offsetWidth === innerWidth && document.querySelector('nav').getBoundingClientRect().bottom <= innerHeight");
+            await Expect("getComputedStyle(document.querySelector('header')).webkitAppRegion === 'drag'");
             await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('#play').click()");
             for (int i = 0; i < 50 && !received; i++) await Task.Delay(100);
             if (!received) throw new InvalidDataException("Missing playback command.");
