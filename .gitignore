@@ -1,11 +1,7 @@
-# .NET and Visual Studio
-[Bb]in/
-[Oo]bj/
+# Visual Studio workspace
 .vs/
 *.user
 *.suo
-TestResults/
-artifacts/
 
 # Rust
 target/
