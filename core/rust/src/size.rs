@@ -10,7 +10,8 @@ use tao::{
 };
 
 pub const MIN_WIDTH: f64 = 320.;
-pub const MAX_WIDTH: f64 = 640.;
+// Wide enough to stretch across a screen edge as a banner (host.js switches layout at 720).
+pub const MAX_WIDTH: f64 = 3840.;
 const DEFAULT_WIDTH: f64 = 390.;
 // Most height, in CSS px, that resizing can add to the lyrics pane.
 pub const MAX_EXTRA: f64 = 480.;
@@ -96,7 +97,7 @@ impl Layout {
 
     // Apply the page's content height. Vertical resizing is only possible while lyrics show.
     pub fn fit(&mut self, window: &Window, height: u32, grow: bool, zoom: f64) {
-        self.natural = height.clamp(228, 540) as f64;
+        self.natural = height.clamp(56, 540) as f64;
         self.grow = grow;
         self.zoom = zoom;
         let scale = window.scale_factor();
