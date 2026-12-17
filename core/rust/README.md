@@ -15,9 +15,9 @@ Drag the header or waiting screen. Open the gear menu and select Quit Waves, or 
 ## Using the overlay
 
 - Drag the progress bar to seek. Shuffle and repeat light up when Spotify reports support through Windows media controls. A dimmed button means the session did not expose that operation.
-- The speaker opens the Windows mixer control for Spotify on the default multimedia output. It stays unavailable when no single Spotify audio session can be identified. This does not change the system volume or a remote Spotify Connect device.
-- Open the microphone and choose **Load synced lyrics** to send the title, artist, album and duration to LRCLIB over HTTPS. The microphone icon opens a lyrics view and never records sound. While the view stays open, subsequent tracks are looked up automatically. Close it to stop new lookups. One result is cached in memory. Some songs have no timed lyrics.
-- The plus button opens a search field prefilled with the song and artist. Search, Liked Songs and Playlists open Spotify Desktop. Finish saves, playlist edits and browsing there. Spotify controls which app links are supported.
+- The speaker opens a slider that moves Spotify Desktop's own volume, so changes show up in Spotify and Waves alike.
+- The microphone opens lyrics. When Spotify Desktop is open and not minimized, Waves shows Spotify's own lyrics in the Waves lyrics design. It opens Spotify's lyrics page once (Spotify takes focus for a split second, then Waves hands it back) and follows the line Spotify highlights. Spotify stays in charge: closing lyrics in Spotify closes them in Waves, and Waves never reopens them on its own. Spotify shares no timings, so the highlight follows Spotify's a fraction of a second behind, and lines from before Waves joined a song are estimated. When Spotify is closed, minimized or has no lyrics, choose **Load synced lyrics** to send the title, artist, album and duration to LRCLIB over HTTPS instead. The microphone never records sound.
+- The plus button searches inside the Spotify Desktop app you are signed in to, without a separate login. Pick a result to play it, or use Open, Liked Songs and Playlists to continue in Spotify. Finish saves, playlist edits and browsing there.
 - In the gear menu, choose Glass and adjust density and opacity. Adaptive art tints the background from the current album cover. Appearance depends on desktop composition. Waves never captures your screen.
 
 The preview does not include an AI DJ or Discord integration.
