@@ -388,5 +388,13 @@
   }, true)
   new MutationObserver(wantSpotify).observe(panel, {attributes: true, attributeFilter: ['hidden'], subtree: true})
   wantSpotify()
+  // Glass asks Windows to blur what is behind the window. The theme's own tint sits on top.
+  let backdrop
+  const syncBackdrop = () => {
+    const next = panel.dataset.theme === 'glass' ? 'backdrop:blur' : 'backdrop:none'
+    if (next !== backdrop) send(backdrop = next)
+  }
+  new MutationObserver(syncBackdrop).observe(panel, {attributes:true, attributeFilter:['data-theme']})
+  syncBackdrop()
   send('ready')
 })()

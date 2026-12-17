@@ -178,6 +178,7 @@ fn main() {
         .build(&events)
         .unwrap();
     native::round(&window);
+    native::hide_caption(&window);
     let proxy = events.create_proxy();
     if !smoke {
         native::hotkeys(proxy.clone());
@@ -263,6 +264,8 @@ fn main() {
                 }
                 "spotify-lyrics:on" if !smoke => app.want_spotify(true),
                 "spotify-lyrics:off" => app.want_spotify(false),
+                "backdrop:blur" => { native::backdrop(&app.window, true); }
+                "backdrop:none" => { native::backdrop(&app.window, false); }
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("height:") => {
                     if let Ok(height) = s[7..].parse::<u32>() {

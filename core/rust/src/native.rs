@@ -4,9 +4,10 @@ use std::ptr::{null, null_mut};
 use tao::{event_loop::EventLoopProxy, window::Window};
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
-    System::Threading::CreateMutexW,
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    System::{LibraryLoader::{GetModuleHandleW, GetProcAddress}, Threading::CreateMutexW},
+    UI::{Input::KeyboardAndMouse::*, Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::*},
 };
 
 fn wide(text: &str) -> Vec<u16> {
@@ -44,6 +45,65 @@ pub fn round(window: &Window) {
         if !region.is_null() && SetWindowRgn(h.hwnd.get() as _, region, 1) == 0 {
             DeleteObject(region);
         }
+    }
+}
+
+fn hwnd(window: &Window) -> Option<HWND> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as _),
+        _ => None,
+    }
+}
+
+// Undecorated tao windows keep WS_CAPTION. Once the rounded region is set, DWM stops drawing
+// the frame and DefWindowProc paints a classic "Waves" title bar over the page whenever the
+// window is activated. Keep the non-client area unpainted.
+unsafe extern "system" fn no_caption(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
+    const WM_NCUAHDRAWFRAME: u32 = 0xAF;
+    match msg {
+        WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => 0,
+        // -1 keeps the activation change but skips the caption repaint.
+        WM_NCACTIVATE => DefSubclassProc(h, msg, w, -1),
+        _ => DefSubclassProc(h, msg, w, l),
+    }
+}
+
+pub fn hide_caption(window: &Window) {
+    if let Some(h) = hwnd(window) {
+        unsafe { SetWindowSubclass(h, Some(no_caption), 1, 0); }
+    }
+}
+
+#[repr(C)]
+struct AccentPolicy { state: u32, flags: u32, color: u32, animation: u32 }
+#[repr(C)]
+struct CompositionData { attribute: u32, data: *mut AccentPolicy, size: usize }
+
+/// Blur whatever is behind the window (Windows 10 and 11). The page draws its own tint on top.
+pub fn backdrop(window: &Window, blur: bool) -> bool {
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+    let Some(h) = hwnd(window) else { return false };
+    unsafe {
+        let user32 = GetModuleHandleW(wide("user32.dll").as_ptr());
+        let Some(set) = GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr()) else {
+            return false;
+        };
+        let set: unsafe extern "system" fn(HWND, *mut CompositionData) -> i32 = std::mem::transmute(set);
+        let mut policy = AccentPolicy {
+            state: if blur { ACCENT_ENABLE_BLURBEHIND } else { ACCENT_DISABLED },
+            flags: 0,
+            color: 0,
+            animation: 0,
+        };
+        let mut data = CompositionData {
+            attribute: WCA_ACCENT_POLICY,
+            data: &mut policy,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        set(h, &mut data) != 0
     }
 }
 
