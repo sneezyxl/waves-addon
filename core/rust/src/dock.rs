@@ -147,15 +147,53 @@ pub fn snap(window: Rect, work: Rect, reach: i32) -> Rect {
     Rect { left: x, top: y, right: x + w, bottom: y + h }
 }
 
+/// Which edges of the work area Waves touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sides {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Sides {
+    pub fn of(a: &Anchor) -> Sides {
+        Sides { left: a.h == Axis::Start, right: a.h == Axis::End, top: a.v == Axis::Start, bottom: a.v == Axis::End }
+    }
+
+    /// The sides a window would touch if it were let go here and slid into its slot.
+    pub fn landing(window: Rect, work: Rect, reach: i32) -> Sides {
+        Sides::of(&Anchor::of(snap(window, work, reach), work, (0, 0)))
+    }
+
+    pub fn any(&self) -> bool {
+        self.left || self.right || self.top || self.bottom
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match (self.left || self.right, self.top || self.bottom) {
+            (true, true) => "corner",
+            (false, false) => "float",
+            _ => "edge",
+        }
+    }
+
+    pub fn bits(&self) -> u8 {
+        self.left as u8 | (self.right as u8) << 1 | (self.top as u8) << 2 | (self.bottom as u8) << 3
+    }
+
+    pub fn from_bits(b: u8) -> Sides {
+        Sides { left: b & 1 != 0, right: b & 2 != 0, top: b & 4 != 0, bottom: b & 8 != 0 }
+    }
+}
+
 /// Corner radii in CSS px, clockwise from top-left. Corners against the screen go square and
 /// the open corners curve. Windows 10 draws the glass blur as a plain rectangle that ignores
 /// the window region, so with glass on the open corners stay at the small 8px radius.
-pub fn radii(anchor: Option<&Anchor>, glass: bool) -> [f64; 4] {
+pub fn radii(sides: Sides, glass: bool) -> [f64; 4] {
     const FLOAT: f64 = 8.;
-    let Some(a) = anchor else { return [FLOAT; 4] };
-    let (left, right) = (a.h == Axis::Start, a.h == Axis::End);
-    let (top, bottom) = (a.v == Axis::Start, a.v == Axis::End);
-    let open = match a.kind() {
+    let Sides { left, right, top, bottom } = sides;
+    let open = match sides.kind() {
         "float" => return [FLOAT; 4],
         _ if glass => FLOAT,
         "corner" => 28.,
@@ -163,6 +201,17 @@ pub fn radii(anchor: Option<&Anchor>, glass: bool) -> [f64; 4] {
     };
     let r = |a: bool, b: bool| if a || b { 0. } else { open };
     [r(top, left), r(top, right), r(bottom, right), r(bottom, left)]
+}
+
+/// How long Waves takes to slide into its slot after it is let go.
+pub const GLIDE: Duration = Duration::from_millis(150);
+
+/// Ease-out: fast at first, then settling softly into place.
+pub fn glide(from: (i32, i32), to: (i32, i32), t: f64) -> (i32, i32) {
+    let t = t.clamp(0., 1.);
+    let e = 1. - (1. - t).powi(3);
+    let mix = |a: i32, b: i32| a + ((b - a) as f64 * e).round() as i32;
+    (mix(from.0, to.0), mix(from.1, to.1))
 }
 
 // The page animates its outline for 180 ms. See host.css.
@@ -173,6 +222,8 @@ pub struct Dock {
     pub glass: bool,
     /// True while the person drags or resizes Waves. The anchor waits until they let go.
     pub moving: bool,
+    /// While dragging: the sides Waves would dock to if let go now. The outline previews them.
+    pub preview: Option<Sides>,
     persist: bool,
     /// Radii the window region uses right now.
     pub region: [f64; 4],
@@ -189,8 +240,8 @@ impl Dock {
             .flatten()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|t| parse(&t));
-        let r = radii(anchor.as_ref(), false);
-        Dock { anchor, glass: false, moving: false, persist, region: r, target: r, morph_at: None }
+        let r = radii(anchor.as_ref().map(Sides::of).unwrap_or_default(), false);
+        Dock { anchor, glass: false, moving: false, preview: None, persist, region: r, target: r, morph_at: None }
     }
 
     /// Record where the person left Waves. Returns true when the outline changes.
@@ -209,13 +260,23 @@ impl Dock {
         self.restyle()
     }
 
+    /// Show the outline Waves would have if dropped now. None goes back to the saved one.
+    pub fn set_preview(&mut self, sides: Option<Sides>) -> bool {
+        self.preview = sides;
+        self.restyle()
+    }
+
+    fn sides(&self) -> Sides {
+        self.preview.or(self.anchor.as_ref().map(Sides::of)).unwrap_or_default()
+    }
+
     pub fn set_glass(&mut self, glass: bool) -> bool {
         self.glass = glass;
         self.restyle()
     }
 
     fn restyle(&mut self) -> bool {
-        let next = radii(self.anchor.as_ref(), self.glass);
+        let next = radii(self.sides(), self.glass);
         if next == self.target {
             return false;
         }
@@ -239,7 +300,7 @@ impl Dock {
 
     /// The call that tells the page its dock and outline.
     pub fn script(&self) -> String {
-        let kind = self.anchor.as_ref().map_or("float", Anchor::kind);
+        let kind = self.sides().kind();
         let [tl, tr, br, bl] = self.target;
         format!("window.setDock?.('{kind}',[{tl},{tr},{br},{bl}])")
     }
@@ -329,18 +390,18 @@ mod tests {
 
     #[test]
     fn outline_hugs_the_dock() {
-        let a = |h, v| Anchor { monitor: (0, 0), h, v };
-        assert_eq!(radii(Some(&a(Axis::End, Axis::End)), false), [28., 0., 0., 0.]);
-        assert_eq!(radii(Some(&a(Axis::Start, Axis::Start)), false), [0., 0., 28., 0.]);
-        assert_eq!(radii(Some(&a(Axis::Center, Axis::Start)), false), [0., 0., 16., 16.]);
-        assert_eq!(radii(Some(&a(Axis::Start, Axis::Start)), true), [0., 0., 8., 0.]);
-        assert_eq!(radii(Some(&a(Axis::Free(0.5), Axis::Free(0.5))), false), [8.; 4]);
-        assert_eq!(radii(None, false), [8.; 4]);
+        let a = |h, v| Sides::of(&Anchor { monitor: (0, 0), h, v });
+        assert_eq!(radii((a(Axis::End, Axis::End)), false), [28., 0., 0., 0.]);
+        assert_eq!(radii((a(Axis::Start, Axis::Start)), false), [0., 0., 28., 0.]);
+        assert_eq!(radii((a(Axis::Center, Axis::Start)), false), [0., 0., 16., 16.]);
+        assert_eq!(radii((a(Axis::Start, Axis::Start)), true), [0., 0., 8., 0.]);
+        assert_eq!(radii((a(Axis::Free(0.5), Axis::Free(0.5))), false), [8.; 4]);
+        assert_eq!(radii(Sides::default(), false), [8.; 4]);
     }
 
     #[test]
     fn region_waits_for_rounder_corners() {
-        let mut d = Dock { anchor: None, glass: false, moving: false, persist: false, region: [8.; 4], target: [8.; 4], morph_at: None };
+        let mut d = Dock { anchor: None, glass: false, moving: false, preview: None, persist: false, region: [8.; 4], target: [8.; 4], morph_at: None };
         assert!(d.settle(Anchor { monitor: (0, 0), h: Axis::Start, v: Axis::Start }));
         assert_eq!(d.region, [0., 0., 8., 0.]);
         assert!(d.morph_at.is_some());
@@ -348,6 +409,22 @@ mod tests {
         assert!(d.morph_due());
         assert_eq!(d.region, [0., 0., 28., 0.]);
         assert!(d.script().contains("'corner',[0,0,28,0]"));
+    }
+
+    #[test]
+    fn drag_previews_the_slot_then_glides_in() {
+        // 30px from the top-left corner: previews the corner shape at the 48px reach.
+        let near = Sides::landing(at(30, 20), WORK, 48);
+        assert_eq!((near.kind(), Sides::from_bits(near.bits())), ("corner", near));
+        assert_eq!(Sides::landing(at(300, 300), WORK, 48).kind(), "float");
+        let mut d = Dock::load(false);
+        assert!(d.set_preview(Some(near)));
+        assert!(d.script().contains("'corner',[0,0,28,0]"));
+        assert!(d.set_preview(None));
+        assert!(d.script().contains("'float',[8,8,8,8]"));
+        assert_eq!(glide((30, 20), (0, 0), 0.), (30, 20));
+        assert_eq!(glide((30, 20), (0, 0), 0.5), (4, 2));
+        assert_eq!(glide((30, 20), (0, 0), 1.), (0, 0));
     }
 
     #[test]

@@ -115,29 +115,45 @@ pub fn move_to(window: &Window, x: i32, y: i32) {
 pub enum Placement {
     /// The person started dragging or resizing Waves.
     Moving,
+    /// While dragging: the sides (dock::Sides bits) Waves would dock to if let go now.
+    Preview(u8),
     /// A drag or resize by the person ended.
     Settled,
     /// The screen, DPI or taskbar changed.
     Screen,
 }
 
-// Snaps Waves while it is dragged and reports when a drag ends or the screen changes. Only
-// messages to Waves' own window: no hooks and nothing read from other apps.
+/// How close, in physical pixels, Waves has to come to an edge to dock there.
+pub fn reach(window: &Window) -> i32 {
+    hwnd(window).map_or(48, |h| 48 * unsafe { GetDpiForWindow(h) }.max(96) as i32 / 96)
+}
+
+// Last preview sent during this drag, so each mouse move doesn't send one.
+static PREVIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+// Reports what Waves would dock to while it is dragged, when a drag ends and when the screen
+// changes. Only messages to Waves' own window: no hooks and nothing read from other apps.
 unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, data: usize) -> LRESULT {
     const SPI_SETWORKAREA: usize = 0x2F;
     let proxy = &*(data as *const EventLoopProxy<Action>);
     match msg {
-        // Hold Alt to drag without snapping.
-        WM_MOVING if GetKeyState(VK_MENU as i32) >= 0 => {
-            let r = &mut *(l as *mut RECT);
-            if let Some((work, _)) = monitor_info(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)) {
-                let reach = 24 * GetDpiForWindow(h).max(96) as i32 / 96;
-                let s = crate::dock::snap(rect(*r), work, reach);
-                *r = RECT { left: s.left, top: s.top, right: s.right, bottom: s.bottom };
+        // The window follows the mouse freely. Hold Alt to keep it from docking.
+        WM_MOVING => {
+            let r = &*(l as *const RECT);
+            let bits = match monitor_info(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)) {
+                Some((work, _)) if GetKeyState(VK_MENU as i32) >= 0 => {
+                    let reach = 48 * GetDpiForWindow(h).max(96) as i32 / 96;
+                    crate::dock::Sides::landing(rect(*r), work, reach).bits()
+                }
+                _ => 0,
+            };
+            if PREVIEW.swap(bits, std::sync::atomic::Ordering::Relaxed) != bits {
+                let _ = proxy.send_event(Action::Dock(Placement::Preview(bits)));
             }
-            1
+            DefSubclassProc(h, msg, w, l)
         }
         WM_ENTERSIZEMOVE => {
+            PREVIEW.store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
             let _ = proxy.send_event(Action::Dock(Placement::Moving));
             DefSubclassProc(h, msg, w, l)
         }

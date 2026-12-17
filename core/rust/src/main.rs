@@ -65,6 +65,8 @@ struct Host {
     layout: size::Layout,
     // Where the person docked Waves and the outline that goes with it.
     dock: dock::Dock,
+    // Waves sliding into its dock slot after being let go: from, to, started.
+    glide: Option<((i32, i32), (i32, i32), Instant)>,
 }
 
 impl Host {
@@ -239,6 +241,7 @@ fn main() {
         clock: (0, false, Instant::now(), 0),
         layout: size::Layout::new(chosen, !smoke),
         dock,
+        glide: None,
     };
     app.place();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
@@ -410,10 +413,26 @@ fn main() {
                 }
             }
             Event::UserEvent(Action::Dock(native::Placement::Moving)) => app.dock.moving = true,
+            Event::UserEvent(Action::Dock(native::Placement::Preview(bits))) if app.dock.moving => {
+                let sides = (bits != 0).then(|| dock::Sides::from_bits(bits));
+                if app.dock.set_preview(sides) { app.reshape(); }
+            }
             Event::UserEvent(Action::Dock(native::Placement::Settled)) => {
-                app.dock.moving = false;
-                app.layout.sizing = false;
-                app.settle();
+                let resized = std::mem::take(&mut app.layout.sizing);
+                let slot = app.dock.preview.filter(|s| s.any() && !resized)
+                    .and_then(|_| Some((native::work_area(&app.window)?.0, native::window_rect(&app.window)?)))
+                    .map(|(work, now)| (now, dock::snap(now, work, native::reach(&app.window))));
+                match slot {
+                    // Let go near a slot: slide into it, then dock.
+                    Some((now, to)) if to != now => {
+                        app.glide = Some(((now.left, now.top), (to.left, to.top), Instant::now()));
+                    }
+                    _ => {
+                        app.dock.moving = false;
+                        app.dock.preview = None;
+                        app.settle();
+                    }
+                }
             }
             Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.place(),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
@@ -445,7 +464,21 @@ fn main() {
         }
         app.layout.save_due();
         if app.dock.morph_due() { native::shape(&app.window, app.dock.region); }
-        let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at].into_iter().flatten().min();
+        let mut frame = None;
+        if let Some((from, to, start)) = app.glide {
+            let t = start.elapsed().as_secs_f64() / dock::GLIDE.as_secs_f64();
+            let (x, y) = dock::glide(from, to, t);
+            native::move_to(&app.window, x, y);
+            if t >= 1. {
+                app.glide = None;
+                app.dock.moving = false;
+                app.dock.preview = None;
+                app.settle();
+            } else {
+                frame = Some(Instant::now() + Duration::from_millis(8));
+            }
+        }
+        let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at, frame].into_iter().flatten().min();
         *flow = wake.map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
     });
 }
