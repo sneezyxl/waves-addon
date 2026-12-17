@@ -1,0 +1,36 @@
+name: Waves PR
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  gate:
+    name: Waves validation
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check scope, contract and whitespace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE_BRANCH: ${{ github.head_ref }}
+        run: python -I .github/check_pr.py
+      - name: Build and test implemented folders
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($folder in 'core','ui') {
+            if (Test-Path "$folder/ci.ps1" -PathType Leaf) {
+              Push-Location $folder
+              try {
+                pwsh -NoProfile -NonInteractive -File ./ci.ps1
+                if ($LASTEXITCODE -ne 0) { throw "$folder validation failed" }
+              } finally { Pop-Location }
+            } else { Write-Host "$folder is documentation only. No application tests yet." }
+          }
