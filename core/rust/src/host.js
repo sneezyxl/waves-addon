@@ -191,6 +191,7 @@
     speaker.setAttribute('aria-expanded',String(!sound.hidden))
     clearInterval(poll)
     if (!sound.hidden) {
+      sentLevel = undefined
       level.focus()
       send('volume?')
       poll = setInterval(() => { if (!level.matches(':active')) send('volume?') }, 1500)
@@ -207,12 +208,15 @@
     get('#mute').textContent = n ? 'Mute' : 'Unmute'
     get('#waves').setAttribute('d', !n ? 'M16 10l5 5m0-5-5 5' : 'M16 8q4 4 0 8M19 5q7 7 0 14')
   }
+  // Send every step while dragging so Spotify follows the thumb, not just the release.
+  // The core keeps only the newest level, so a fast drag never queues up stale steps.
+  let sentLevel
   function setLevel(n) {
     if (n) lastLevel = n
     paintVolume(n)
-    send('volume:' + n)
+    if (n !== sentLevel) send('volume:' + (sentLevel = n))
   }
-  level.oninput = () => paintVolume(level.valueAsNumber)
+  level.oninput = () => setLevel(level.valueAsNumber)
   level.onchange = () => setLevel(level.valueAsNumber)
   // Spotify's slider has no separate mute, so mute means 0 and unmute restores the last level.
   get('#mute').onclick = () => setLevel(level.valueAsNumber ? 0 : lastLevel)
@@ -384,5 +388,13 @@
   }, true)
   new MutationObserver(wantSpotify).observe(panel, {attributes: true, attributeFilter: ['hidden'], subtree: true})
   wantSpotify()
+  // Glass asks Windows to blur what is behind the window. The theme's own tint sits on top.
+  let backdrop
+  const syncBackdrop = () => {
+    const next = panel.dataset.theme === 'glass' ? 'backdrop:blur' : 'backdrop:none'
+    if (next !== backdrop) send(backdrop = next)
+  }
+  new MutationObserver(syncBackdrop).observe(panel, {attributes:true, attributeFilter:['data-theme']})
+  syncBackdrop()
   send('ready')
 })()
