@@ -24,6 +24,7 @@ internal static class PlayerPage
         }
         html = ReplaceOnce("<link rel=\"stylesheet\" href=\"player.css\">", """
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+            <script>window.onerror = message => { window.pageError = message }</script>
             <style>
             """ + Asset("player.css") + """
             body { background:#101215; overflow:auto }

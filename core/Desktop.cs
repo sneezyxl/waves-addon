@@ -7,6 +7,7 @@ namespace Waves;
 
 internal sealed class Desktop : Form
 {
+    private const string Origin = "https://waves.invalid/index.html";
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(16,18,21) };
     private readonly Label status = new() { Dock = DockStyle.Top, Height = 30, Text = "  Waves   ·   Starting…",
         ForeColor = Color.White, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
@@ -84,14 +85,27 @@ internal sealed class Desktop : Form
             web.Settings.AreHostObjectsAllowed = false;
             web.NewWindowRequested += (_, args) => args.Handled = true;
             web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
-            web.NavigationStarting += (_, args) => args.Cancel = args.Uri != "about:blank";
+            byte[] page = System.Text.Encoding.UTF8.GetBytes(PlayerPage.Build());
+            web.AddWebResourceRequestedFilter(Origin, CoreWebView2WebResourceContext.Document);
+            web.WebResourceRequested += (_, args) =>
+            {
+                if (args.Request.Uri == Origin)
+                    args.Response = environment.CreateWebResourceResponse(new MemoryStream(page), 200, "OK",
+                        "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+            };
+            web.NavigationStarting += (_, args) => args.Cancel = args.Uri != Origin;
             web.WebMessageReceived += OnCommand;
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             web.NavigationCompleted += (_, args) => loaded.TrySetResult(args.IsSuccess);
-            web.NavigateToString(PlayerPage.Build());
-            if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(15)) ||
-                await web.ExecuteScriptAsync("typeof window.showWaiting === 'function'") != "true")
-                throw new InvalidDataException("The embedded player failed to load.");
+            web.Navigate(Origin);
+            if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+                throw new InvalidDataException("The local player page failed to load.");
+            if (await web.ExecuteScriptAsync("typeof window.showWaiting === 'function'") != "true")
+            {
+                if (smoke) Console.Error.WriteLine(await web.ExecuteScriptAsync(
+                    "[location.href,typeof makePlayer,document.scripts.length,document.body.innerText.slice(0,100),window.pageError]"));
+                throw new InvalidDataException("Player bridge initialization failed.");
+            }
             if (smoke)
             {
                 await Smoke();
@@ -160,7 +174,7 @@ internal sealed class Desktop : Form
     private async void OnCommand(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
         if (smoke) Console.Error.WriteLine("Smoke source: " + args.Source + " payload: " + args.WebMessageAsJson);
-        if (args.Source != "about:blank" || locked || busy) return;
+        if (args.Source != Origin || locked || busy) return;
         if (Command.Parse(args.WebMessageAsJson) is not Command command) return;
         if (smoke) { received = command.Type == "player_toggle_play"; return; }
         if (connected) await Poll(command);
