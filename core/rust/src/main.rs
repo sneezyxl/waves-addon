@@ -283,6 +283,10 @@ fn main() {
                 "spotify-lyrics:off" => app.want_spotify(false),
                 "backdrop:blur" => { native::backdrop(&app.window, true); }
                 "backdrop:none" => { native::backdrop(&app.window, false); }
+                s if smoke && s.starts_with("smoke-fail:") => {
+                    let name: String = s[11..].chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(80).collect();
+                    mark(&format!("fail{phase}-{name}"));
+                }
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("resize:") => {
                     if let Some(edge) = size::edge(&s[7..]) {
