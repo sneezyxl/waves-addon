@@ -15,7 +15,7 @@ Click a name to open it.
 | └─ [rust/](rust/) | The Windows app |
 | &nbsp;&nbsp;&nbsp;├─ [README.md](rust/README.md) | Player guide that ships in the zip (shortcuts, features) |
 | &nbsp;&nbsp;&nbsp;├─ [Cargo.toml](rust/Cargo.toml) | Dependencies and release size settings |
-| &nbsp;&nbsp;&nbsp;├─ [build.rs](rust/build.rs) | Draws the app icon at build time |
+| &nbsp;&nbsp;&nbsp;├─ [build.rs](rust/build.rs) | Draws the app icon and embeds version info and the manifest at build time |
 | &nbsp;&nbsp;&nbsp;├─ [smoke.ps1](rust/smoke.ps1) | Launches the real exe and measures memory |
 | &nbsp;&nbsp;&nbsp;└─ [src/](rust/src/) | Source code |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [main.rs](rust/src/main.rs) | Event loop, the hub that everything reports to |
@@ -114,7 +114,7 @@ The page side (asking permission, switching sources, showing the reason) is `wan
 
 ### Tests and builds
 - **[ci.ps1](ci.ps1)** runs `cargo test`, a debug build, then **[smoke.ps1](rust/smoke.ps1)**, which launches `waves.exe --smoke`, runs **[layout-smoke.js](rust/src/layout-smoke.js)** inside the real page, and checks memory over four hide/restore cycles.
-- **[build.rs](rust/build.rs)** draws the app icon at build time. Dependencies are in **[Cargo.toml](rust/Cargo.toml)**.
+- **[build.rs](rust/build.rs)** draws the app icon and embeds the version info and Windows manifest at build time. Dependencies are in **[Cargo.toml](rust/Cargo.toml)**.
 - The Windows release zip is built by [.github/workflows/windows.yml](../.github/workflows/windows.yml).
 
 ## The bridge to ui/
@@ -159,4 +159,5 @@ The project's targets in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#measurem
 - **Glass blur and rounded corners:** [PR 31](https://github.com/sneezyxl/waves-addon/pull/31), [PR 35](https://github.com/sneezyxl/waves-addon/pull/35), [PR 37](https://github.com/sneezyxl/waves-addon/pull/37). See `backdrop` and `round` in [native.rs](rust/src/native.rs).
 - **Resize by dragging the edges:** [PR 34](https://github.com/sneezyxl/waves-addon/pull/34). See [size.rs](rust/src/size.rs).
 - **Long titles scroll instead of being cut off:** [PR 39](https://github.com/sneezyxl/waves-addon/pull/39). See `fitTitles` in [host.js](rust/src/host.js).
-- **Still open:** version info and a manifest for Waves.exe, [PR 42](https://github.com/sneezyxl/waves-addon/pull/42) (on hold), and the draft proposal for word and syllable lyric timing in the contract, [PR 36](https://github.com/sneezyxl/waves-addon/pull/36), which needs both owners.
+- **Version info and a Windows manifest in Waves.exe**, to look less suspicious to antivirus: [PR 42](https://github.com/sneezyxl/waves-addon/pull/42). See [build.rs](rust/build.rs).
+- **Still open:** the draft proposal for word and syllable lyric timing in the contract, [PR 36](https://github.com/sneezyxl/waves-addon/pull/36), which needs both owners.
