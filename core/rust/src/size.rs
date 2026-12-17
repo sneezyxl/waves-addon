@@ -14,6 +14,10 @@ pub const MAX_WIDTH: f64 = 640.;
 const DEFAULT_WIDTH: f64 = 390.;
 // Most height, in CSS px, that resizing can add to the lyrics pane.
 pub const MAX_EXTRA: f64 = 480.;
+// The lyrics pane (176 px) can shrink to about 60 px. host.js closes it at -100.
+pub const MIN_EXTRA: f64 = -116.;
+// Dragging this much taller with lyrics closed opens them.
+const OPEN_LYRICS: f64 = 60.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chosen {
@@ -36,7 +40,7 @@ impl Chosen {
         let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
         let width = v["width"].as_f64().filter(|w| w.is_finite()).unwrap_or(DEFAULT_WIDTH);
         let extra = v["lyricsExtra"].as_f64().filter(|e| e.is_finite()).unwrap_or(0.);
-        Chosen { width: width.clamp(MIN_WIDTH, MAX_WIDTH), extra: extra.clamp(0., MAX_EXTRA) }
+        Chosen { width: width.clamp(MIN_WIDTH, MAX_WIDTH), extra: extra.clamp(MIN_EXTRA, MAX_EXTRA) }
     }
 
     pub fn load() -> Chosen {
@@ -78,6 +82,8 @@ pub struct Layout {
     persist: bool,
     // Set when the page starts an edge drag, cleared when the button is released.
     pub sizing: bool,
+    // Lyrics were already requested during this drag.
+    asked: bool,
     pub save_at: Option<Instant>,
 }
 
@@ -87,27 +93,44 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, zoom: 1., persist, sizing: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, zoom: 1., persist, sizing: false, asked: false, save_at: None }
     }
 
     fn height(&self) -> f64 {
         self.natural + if self.grow { self.chosen.extra } else { 0. }
     }
 
-    // Apply the page's content height. Vertical resizing is only possible while lyrics show.
+    pub fn start(&mut self) {
+        self.sizing = true;
+        self.asked = false;
+    }
+
+    // Apply the page's content height. The extra height goes to the lyrics pane.
     pub fn fit(&mut self, window: &Window, height: u32, grow: bool, zoom: f64) {
         self.natural = height.clamp(228, 540) as f64;
         self.grow = grow;
         self.zoom = zoom;
+        if !grow && self.chosen.extra < 0. {
+            // Lyrics closed after being dragged small. Reopen them at the normal size.
+            self.chosen.extra = 0.;
+            self.queue_save();
+        }
         let scale = window.scale_factor();
         let tall = scale * zoom;
-        let top = if grow { self.natural + MAX_EXTRA } else { self.natural };
+        let bottom = if grow { self.natural + MIN_EXTRA } else { self.natural };
         window.set_inner_size_constraints(WindowSizeConstraints::new(
             px(MIN_WIDTH * scale),
-            px((self.natural * tall).ceil()),
+            px((bottom * tall).ceil()),
             px(MAX_WIDTH * scale),
-            px((top * tall).ceil()),
+            px(((self.natural + MAX_EXTRA) * tall).ceil()),
         ));
+        // Mid-drag, the person's pointer sets the size.
+        if !self.sizing { self.settle(window); }
+    }
+
+    // Snap the window to the height its content wants.
+    pub fn settle(&self, window: &Window) {
+        let tall = window.scale_factor() * self.zoom;
         let size = window.inner_size();
         let target = (self.height() * tall).ceil() as u32;
         if size.height != target {
@@ -115,19 +138,27 @@ impl Layout {
         }
     }
 
-    // Record a size the person dragged to.
-    pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) {
+    // Record a size the person dragged to. Returns true when lyrics should open to fill it.
+    pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) -> bool {
         let logical: LogicalSize<f64> = size.to_logical(scale);
+        let added = logical.height / self.zoom - self.natural;
         let mut next = self.chosen;
         next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH);
         if self.grow {
-            next.extra = (logical.height / self.zoom - self.natural).clamp(0., MAX_EXTRA);
+            next.extra = added.clamp(MIN_EXTRA, MAX_EXTRA);
         }
         if next != self.chosen {
             self.chosen = next;
-            if self.persist {
-                self.save_at = Some(Instant::now() + Duration::from_millis(800));
-            }
+            self.queue_save();
+        }
+        let open = !self.grow && !self.asked && added > OPEN_LYRICS;
+        self.asked |= open;
+        open
+    }
+
+    fn queue_save(&mut self) {
+        if self.persist {
+            self.save_at = Some(Instant::now() + Duration::from_millis(800));
         }
     }
 
@@ -147,7 +178,7 @@ impl Layout {
 #[test]
 fn saved_sizes_stay_in_range() {
     assert_eq!(Chosen::parse("not json"), Chosen::default());
-    assert_eq!(Chosen::parse(r#"{"width":5000,"lyricsExtra":-4}"#), Chosen { width: MAX_WIDTH, extra: 0. });
+    assert_eq!(Chosen::parse(r#"{"width":5000,"lyricsExtra":-400}"#), Chosen { width: MAX_WIDTH, extra: MIN_EXTRA });
     assert_eq!(Chosen::parse(r#"{"width":420,"lyricsExtra":120}"#), Chosen { width: 420., extra: 120. });
     assert!(edge("se").is_some() && edge("x").is_none());
 }
