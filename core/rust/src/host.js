@@ -101,6 +101,14 @@
     if (first && shown === term()) first.click()
     else if (term()) send('spotify:search:' + term())
   }
+  // Spotify takes focus for a moment on each search. Put the caret back where it was.
+  let caret = null
+  query.addEventListener('blur', () => { caret = [query.selectionStart, query.selectionEnd] })
+  window.refocusSearch = () => {
+    if (library.hidden || document.activeElement === query) return
+    query.focus()
+    if (caret) query.setSelectionRange(...caret)
+  }
   get('#openSearch').onclick = () => send(term() ? 'spotify:search:' + term() : 'spotify:home')
   window.searchResults = r => {
     if (library.hidden || r.term !== term()) return

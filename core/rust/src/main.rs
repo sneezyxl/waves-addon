@@ -33,6 +33,7 @@ enum Action {
     Lyrics(u64,String,Option<Vec<serde_json::Value>>),
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
+    Refocus,
 }
 
 struct Host {
@@ -270,6 +271,12 @@ fn main() {
             }
             Event::UserEvent(Action::Search(n,result)) if n==app.epoch => {
                 app.script(&format!("window.searchResults?.({result})"));
+            }
+            Event::UserEvent(Action::Refocus) => {
+                if let Some(view)=&app.view {
+                    let _=view.focus();
+                    app.script("window.refocusSearch?.()");
+                }
             }
             Event::UserEvent(Action::Played(n,ok,uri)) if n==app.epoch => {
                 if !ok {
