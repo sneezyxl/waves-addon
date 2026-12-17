@@ -183,8 +183,91 @@ const categories = document.querySelector('#categories')
 const nowPlaying = document.querySelector('#now')
 const catalog = document.querySelector('#catalog')
 const player = document.querySelector('#player')
-for (const button of categories.children) {
+const toggle = document.querySelector('#search-toggle')
+const panel = document.querySelector('#search-panel')
+const query = document.querySelector('#query')
+const results = document.querySelector('#results')
+const recentKey = 'waves.preview.recent.v1'
+let recent = []
+try {
+  const ids = JSON.parse(localStorage.getItem(recentKey))
+  if (Array.isArray(ids)) recent = ids.filter(id => tracks.some(t => t.trackId === id)).slice(0,5)
+} catch { /* Recent results still work for this session. */ }
+
+function playItem(i) {
+  nowPlaying.click()
+  nowPlaying.focus()
+  if (i !== index) {
+    historyStack.push(index)
+    index = i
+    ms = 0
+    loadTrack()
+  }
+  playing = true
+  last = performance.now()
+  tick()
+}
+
+function renderResults() {
+  const term = query.value.trim().toLowerCase()
+  const matches = term
+    ? tracks.filter(t => [t.title,t.artist,t.album].some(value => value.toLowerCase().includes(term)))
+    : recent.map(id => tracks.find(t => t.trackId === id))
+  document.querySelector('#search-status').textContent = term
+    ? (matches.length ? 'Search results' : 'No matches. Try another title, artist or album.')
+    : (matches.length ? 'Recent searches' : 'No recent searches. Try “North Pier”.')
+  results.replaceChildren()
+  results.scrollTop = 0
+  for (const track of matches) {
+    const row = document.createElement('button')
+    const art = new Image()
+    art.alt = ''
+    art.src = track.artworkUrl
+    const text = document.createElement('span')
+    const title = document.createElement('strong')
+    title.textContent = track.title
+    const detail = document.createElement('small')
+    detail.textContent = track.artist + ' · ' + track.album
+    text.append(title,detail)
+    row.append(art,text)
+    row.onclick = () => {
+      recent = [track.trackId,...recent.filter(id => id !== track.trackId)].slice(0,5)
+      try { localStorage.setItem(recentKey,JSON.stringify(recent)) } catch { /* Session only. */ }
+      playItem(tracks.indexOf(track))
+    }
+    results.append(row)
+  }
+}
+
+function setSearch(open) {
+  panel.hidden = !open
+  toggle.setAttribute('aria-expanded',String(open))
+  player.hidden = open || !nowPlaying.hasAttribute('aria-current')
+  catalog.hidden = open || !player.hidden
+  if (open) {
+    query.value = ''
+    renderResults()
+    query.focus()
+  } else toggle.focus()
+}
+toggle.onclick = () => setSearch(panel.hidden)
+document.querySelector('#close-search').onclick = () => setSearch(false)
+query.oninput = renderResults
+panel.onkeydown = event => {
+  if (event.isComposing) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    setSearch(false)
+  } else if (event.target === query && event.key === 'Enter') {
+    results.firstElementChild?.click()
+  }
+}
+for (const button of categories.querySelectorAll('button:not(#search-toggle)')) {
   button.onclick = () => {
+    if (!panel.hidden) {
+      setSearch(false)
+      button.focus()
+    }
     categories.querySelector('[aria-current]').removeAttribute('aria-current')
     button.setAttribute('aria-current','page')
     player.hidden = button !== nowPlaying
@@ -202,19 +285,7 @@ for (const button of categories.children) {
       const title = document.createElement('span')
       title.textContent = track.title
       card.append(art,title)
-      card.onclick = () => {
-        nowPlaying.click()
-        nowPlaying.focus()
-        if (i !== index) {
-          historyStack.push(index)
-          index = i
-          ms = 0
-          loadTrack()
-        }
-        playing = true
-        last = performance.now()
-        tick()
-      }
+      card.onclick = () => playItem(i)
       catalog.append(card)
     })
   }

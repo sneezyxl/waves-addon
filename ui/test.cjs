@@ -97,6 +97,39 @@ function browserTest() {
     check(!get('#player').hidden && get('h1').textContent==='The Glass Sea' && playing,'select book')
     get('#prev').click()
     check(index===1,'previous after browsing')
+    music.click()
+    const search = get('#search-toggle'), field = get('#query'), list = get('#results')
+    function type(value) {
+      field.value = value
+      field.dispatchEvent(new Event('input'))
+    }
+    function key(value) {
+      field.dispatchEvent(new KeyboardEvent('keydown',{key:value,bubbles:true}))
+    }
+    search.click()
+    check(document.activeElement===field && catalog.hidden,'search focus')
+    type('  NORTH pier ')
+    check(list.children.length===3,'artist matches')
+    type('missing song')
+    check(!list.children.length && get('#search-status').textContent.includes('No matches'),'empty results')
+    key('Escape')
+    check(!catalog.hidden && catalog.children.length===4 && playing && index===1,'escape restores music')
+    search.click()
+    type('crossings')
+    check(list.children.length===1,'album match')
+    key('Enter')
+    check(index===2 && playing && !get('#player').hidden,'enter plays result')
+    search.click()
+    type('tides')
+    list.firstElementChild.click()
+    check(index===0 && playing,'title selection')
+    search.click()
+    check(list.children.length===2 && list.firstChild.textContent.includes('Tides'),'recent selections')
+    list.firstElementChild.click()
+    search.click()
+    check(list.children.length===2,'deduplicate recents')
+    get('#close-search').click()
+    check(!get('#player').hidden && search.getAttribute('aria-expanded')==='false','close search')
     document.title='PASS'
   } catch (e) { document.title='FAIL '+e.message }
 }

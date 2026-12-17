@@ -5,7 +5,22 @@ body { margin:0; font: 15px "Segoe UI",sans-serif; background:#101215 }
   background:color-mix(in srgb,currentColor 10%,transparent);
   font:600 12px "Segoe UI",sans-serif; width:auto;
 }
-#categories button { border-radius:20px; height:32px; padding:0 7px; flex:auto }
+#categories button { border-radius:20px; height:32px; padding:0 4px; flex:auto; min-width:32px }
+#categories #search-toggle { flex:0 0 32px }
+#search-toggle svg, #close-search svg { width:18px }
+#categories #search-toggle[aria-expanded=true] { background:var(--ink); color:var(--paper) }
+.query-row { display:flex; align-items:center; gap:6px }
+#query { margin:0; min-width:0; flex:1; height:38px; padding:0 14px; border:0; border-radius:20px; font:inherit; font-size:14px; background:var(--ink); color:var(--paper); cursor:text }
+#query::placeholder { color:inherit; opacity:.8 }
+#query:focus-visible { outline-color:var(--ink) }
+#search-status { font-size:13px; font-weight:600; margin:14px 0 6px }
+#results { max-height: min(50vh,310px); overflow:auto; scrollbar-width:thin }
+#results button { width:100%; height:56px; display:flex; gap:12px; padding:6px; border-radius:8px; text-align:left }
+#results button:focus-visible { outline-offset:-2px }
+#results img { width:44px; border-radius:5px }
+#results span { min-width:0 }
+#results strong, #results small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:14px }
+#results small { margin-top:2px; font-size:12px; opacity:.85 }
 #categories button[aria-current] { background:var(--ink); color:var(--paper) }
 #catalog:not([hidden]) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px }
 #catalog button { display:flex; gap:9px; height:50px; border-radius:6px; text-align:left; padding-right:6px; overflow:hidden }
