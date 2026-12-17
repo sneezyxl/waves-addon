@@ -2,9 +2,12 @@
 *, *::before, *::after { box-sizing:border-box }
 html, body { margin:0; width:100%; height:100%; overflow:hidden }
 body { background:transparent; user-select:none }
-/* Match the native rounded window region (native::round, 8px radius). Windows clips that
-   region without anti-aliasing, so the page draws its own smooth curve just inside it. */
-main, #waiting { width:100%; min-height:100%; margin:0; border-radius:8px; padding:16px 18px }
+/* Match the native window region (native::shape). Windows clips that region without
+   anti-aliasing, so the page draws its own smooth curve just inside it. Docked, the corners
+   against the screen go square and the open corners curve (dock.rs radii, set by setDock). */
+main, #waiting { width:100%; min-height:100%; margin:0; padding:16px 18px;
+  border-radius:var(--waves-r-tl,8px) var(--waves-r-tr,8px) var(--waves-r-br,8px) var(--waves-r-bl,8px);
+  transition:border-radius .18s ease-out }
 main[hidden], #waiting[hidden] { display:none }
 #player, header, .tools { min-width:0 }
 #player { display:flow-root }

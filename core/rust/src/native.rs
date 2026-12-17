@@ -1,11 +1,13 @@
-use crate::{media::Control, Action};
+use crate::{dock::Rect, media::Control, Action};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ptr::{null, null_mut};
 use tao::{event_loop::EventLoopProxy, window::Window};
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::*,
+    UI::HiDpi::GetDpiForWindow,
     System::{LibraryLoader::{GetModuleHandleW, GetProcAddress}, Threading::CreateMutexW},
     UI::{Input::KeyboardAndMouse::*, Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::*},
 };
@@ -33,21 +35,134 @@ pub fn first_instance() -> bool {
     }
 }
 
-pub fn round(window: &Window) {
-    let RawWindowHandle::Win32(h) = window.window_handle().unwrap().as_raw() else {
-        return;
-    };
+/// Cut the window to the player's outline. `radii` are CSS px, clockwise from top-left;
+/// host.css draws the page with the same corners. A 0 radius keeps a square corner.
+pub fn shape(window: &Window, radii: [f64; 4]) {
+    let Some(h) = hwnd(window) else { return };
     let size = window.inner_size();
-    // 8px corner radius. host.css rounds the page to the same radius. Windows 10 draws the
-    // glass blur as a full rectangle that ignores this region, so a small radius keeps the
-    // square blur corner nearly invisible.
-    let d = (16. * window.scale_factor()).round() as i32;
+    let (w, ht) = (size.width as i32, size.height as i32);
+    let scale = window.scale_factor();
     unsafe {
-        let region = CreateRoundRectRgn(0, 0, size.width as i32 + 1, size.height as i32 + 1, d, d);
+        let region = CreateRectRgn(0, 0, w, ht);
+        if region.is_null() {
+            return;
+        }
+        // Each rounded corner: cut its square away, then add back the quarter of a circle.
+        for (i, r) in radii.into_iter().enumerate() {
+            let r = (r * scale).round() as i32;
+            if r <= 0 {
+                continue;
+            }
+            let (x0, y0) = (if i == 1 || i == 2 { w - r } else { 0 }, if i >= 2 { ht - r } else { 0 });
+            let (ex, ey) = (if i == 1 || i == 2 { w - 2 * r } else { 0 }, if i >= 2 { ht - 2 * r } else { 0 });
+            let square = CreateRectRgn(x0, y0, x0 + r, y0 + r);
+            let circle = CreateEllipticRgn(ex, ey, ex + 2 * r + 1, ey + 2 * r + 1);
+            if !square.is_null() && !circle.is_null() {
+                CombineRgn(region, region, square, RGN_DIFF);
+                CombineRgn(square, square, circle, RGN_AND);
+                CombineRgn(region, region, square, RGN_OR);
+            }
+            DeleteObject(square);
+            DeleteObject(circle);
+        }
         // Windows owns the region only on success.
-        if !region.is_null() && SetWindowRgn(h.hwnd.get() as _, region, 1) == 0 {
+        if SetWindowRgn(h, region, 1) == 0 {
             DeleteObject(region);
         }
+    }
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+// Work area (the monitor minus the taskbar) and the monitor's top-left.
+fn monitor_info(monitor: HMONITOR) -> Option<(Rect, (i32, i32))> {
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(monitor, &mut info) != 0)
+            .then(|| (rect(info.rcWork), (info.rcMonitor.left, info.rcMonitor.top)))
+    }
+}
+
+/// The work area and monitor Waves sits on now.
+pub fn work_area(window: &Window) -> Option<(Rect, (i32, i32))> {
+    monitor_info(unsafe { MonitorFromWindow(hwnd(window)?, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// The work area of the monitor whose top-left is `origin`, or of the main monitor when that
+/// monitor is gone.
+pub fn work_area_at(origin: (i32, i32)) -> Option<Rect> {
+    let point = POINT { x: origin.0, y: origin.1 };
+    monitor_info(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) }).map(|m| m.0)
+}
+
+pub fn window_rect(window: &Window) -> Option<Rect> {
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        (GetWindowRect(hwnd(window)?, &mut r) != 0).then(|| rect(r))
+    }
+}
+
+pub fn move_to(window: &Window, x: i32, y: i32) {
+    if let Some(h) = hwnd(window) {
+        unsafe { SetWindowPos(h, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+    }
+}
+
+/// What Waves' own window tells the dock about.
+pub enum Placement {
+    /// The person started dragging or resizing Waves.
+    Moving,
+    /// A drag or resize by the person ended.
+    Settled,
+    /// The screen, DPI or taskbar changed.
+    Screen,
+}
+
+// Snaps Waves while it is dragged and reports when a drag ends or the screen changes. Only
+// messages to Waves' own window: no hooks and nothing read from other apps.
+unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, data: usize) -> LRESULT {
+    const SPI_SETWORKAREA: usize = 0x2F;
+    let proxy = &*(data as *const EventLoopProxy<Action>);
+    match msg {
+        // Hold Alt to drag without snapping.
+        WM_MOVING if GetKeyState(VK_MENU as i32) >= 0 => {
+            let r = &mut *(l as *mut RECT);
+            if let Some((work, _)) = monitor_info(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)) {
+                let reach = 24 * GetDpiForWindow(h).max(96) as i32 / 96;
+                let s = crate::dock::snap(rect(*r), work, reach);
+                *r = RECT { left: s.left, top: s.top, right: s.right, bottom: s.bottom };
+            }
+            1
+        }
+        WM_ENTERSIZEMOVE => {
+            let _ = proxy.send_event(Action::Dock(Placement::Moving));
+            DefSubclassProc(h, msg, w, l)
+        }
+        WM_EXITSIZEMOVE => {
+            let _ = proxy.send_event(Action::Dock(Placement::Settled));
+            DefSubclassProc(h, msg, w, l)
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            let out = DefSubclassProc(h, msg, w, l);
+            let _ = proxy.send_event(Action::Dock(Placement::Screen));
+            out
+        }
+        WM_SETTINGCHANGE if w == SPI_SETWORKAREA => {
+            let _ = proxy.send_event(Action::Dock(Placement::Screen));
+            DefSubclassProc(h, msg, w, l)
+        }
+        _ => DefSubclassProc(h, msg, w, l),
+    }
+}
+
+pub fn watch_placement(window: &Window, proxy: EventLoopProxy<Action>) {
+    if let Some(h) = hwnd(window) {
+        // The window lives as long as the process, so the proxy is never freed.
+        let data = Box::into_raw(Box::new(proxy)) as usize;
+        unsafe { SetWindowSubclass(h, Some(dock_proc), 2, data); }
     }
 }
 

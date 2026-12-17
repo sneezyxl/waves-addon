@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod media;
 mod audio;
+mod dock;
 mod lyrics;
 mod native;
 mod page;
@@ -37,6 +38,7 @@ enum Action {
     Played(u64, bool, Option<String>),
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
+    Dock(native::Placement),
 }
 
 struct Host {
@@ -61,6 +63,8 @@ struct Host {
     clock: (u64, bool, Instant, u64),
     // Window size the page needs and the size the person chose by dragging an edge.
     layout: size::Layout,
+    // Where the person docked Waves and the outline that goes with it.
+    dock: dock::Dock,
 }
 
 impl Host {
@@ -107,6 +111,30 @@ impl Host {
         let (at, playing, when, duration) = self.clock;
         let now = if playing { at + when.elapsed().as_millis() as u64 } else { at };
         if duration > 0 { now.min(duration) } else { now }
+    }
+
+    // Keep Waves on its anchor after its size, the screen or the taskbar changed.
+    fn place(&self) {
+        let Some(anchor) = self.dock.anchor.filter(|_| !self.dock.moving) else { return };
+        let (Some(work), Some(now)) = (native::work_area_at(anchor.monitor), native::window_rect(&self.window)) else { return };
+        let (x, y) = anchor.place(now.width(), now.height(), work);
+        if (x, y) != (now.left, now.top) {
+            native::move_to(&self.window, x, y);
+        }
+    }
+
+    // Read where the person left Waves, save it and reshape the outline to match.
+    fn settle(&mut self) {
+        let (Some((work, monitor)), Some(now)) = (native::work_area(&self.window), native::window_rect(&self.window)) else { return };
+        if self.dock.settle(dock::Anchor::of(now, work, monitor)) {
+            self.reshape();
+        }
+        self.place();
+    }
+
+    fn reshape(&self) {
+        native::shape(&self.window, self.dock.region);
+        self.script(&self.dock.script());
     }
 
     fn script(&self, script: &str) {
@@ -184,9 +212,11 @@ fn main() {
         .with_always_on_top(true)
         .build(&events)
         .unwrap();
-    native::round(&window);
-    native::hide_caption(&window);
     let proxy = events.create_proxy();
+    let dock = dock::Dock::load(!smoke);
+    native::shape(&window, dock.region);
+    native::hide_caption(&window);
+    native::watch_placement(&window, proxy.clone());
     if !smoke {
         native::hotkeys(proxy.clone());
     }
@@ -208,7 +238,9 @@ fn main() {
         spotify_lines: Default::default(),
         clock: (0, false, Instant::now(), 0),
         layout: size::Layout::new(chosen, !smoke),
+        dock,
     };
+    app.place();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
@@ -225,7 +257,8 @@ fn main() {
                 return;
             }
             Event::WindowEvent {event:WindowEvent::Resized(size),..} => {
-                native::round(&app.window);
+                native::shape(&app.window, app.dock.region);
+                if !app.layout.sizing { app.place(); }
                 if let Some(view)=&app.view {
                     let _=view.set_bounds(page::bounds(&app.window));
                 }
@@ -281,8 +314,8 @@ fn main() {
                 }
                 "spotify-lyrics:on" if !smoke => app.want_spotify(true),
                 "spotify-lyrics:off" => app.want_spotify(false),
-                "backdrop:blur" => { native::backdrop(&app.window, true); }
-                "backdrop:none" => { native::backdrop(&app.window, false); }
+                "backdrop:blur" => { native::backdrop(&app.window, true); if app.dock.set_glass(true) { app.reshape(); } }
+                "backdrop:none" => { native::backdrop(&app.window, false); if app.dock.set_glass(false) { app.reshape(); } }
                 s if smoke && s.starts_with("smoke-fail:") => {
                     let name: String = s[11..].chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(80).collect();
                     mark(&format!("fail{phase}-{name}"));
@@ -304,6 +337,7 @@ fn main() {
                 }
                 "ready" if !app.ready => {
                     app.ready = true;
+                    app.script(&app.dock.script());
                     app.window.set_visible(true);
                     if app.lyrics_on { app.script("window.resumeLyrics?.()"); }
                     if let Some(tx) = &app.tx {
@@ -375,6 +409,13 @@ fn main() {
                         else { "notify('Click-through off')" });
                 }
             }
+            Event::UserEvent(Action::Dock(native::Placement::Moving)) => app.dock.moving = true,
+            Event::UserEvent(Action::Dock(native::Placement::Settled)) => {
+                app.dock.moving = false;
+                app.layout.sizing = false;
+                app.settle();
+            }
+            Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.place(),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
                 if app.view.is_some() { app.sleep(true); } else { app.show(); }
@@ -403,7 +444,8 @@ fn main() {
             phase += 1;
         }
         app.layout.save_due();
-        let wake = [deadline, app.idle, app.layout.save_at].into_iter().flatten().min();
+        if app.dock.morph_due() { native::shape(&app.window, app.dock.region); }
+        let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at].into_iter().flatten().min();
         *flow = wake.map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
     });
 }

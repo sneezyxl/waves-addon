@@ -487,5 +487,12 @@
   }
   new MutationObserver(syncBackdrop).observe(panel, {attributes:true, attributeFilter:['data-theme']})
   syncBackdrop()
+  // Core says where Waves is docked ('corner', 'edge' or 'float') and the corner radii that
+  // hug it, clockwise from top-left. The outline animates to them; see host.css.
+  window.setDock = (kind, radii) => {
+    const root = document.documentElement
+    root.dataset.dock = kind
+    ;['tl', 'tr', 'br', 'bl'].forEach((c, i) => root.style.setProperty('--waves-r-' + c, radii[i] + 'px'))
+  }
   send('ready')
 })()
