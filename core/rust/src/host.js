@@ -357,12 +357,37 @@
       anchor = {...p,at:performance.now()}
       updateClock()
     }
-    if (event.type === 'track_updated') {
-      for (const el of panel.querySelectorAll('header section > [title]')) {
-        if (el.scrollWidth <= el.clientWidth) el.removeAttribute('title')
+    if (event.type === 'track_updated') fitTitles()
+  }
+
+  // Title, artist or album text that does not fit glides across once to show the rest,
+  // rests, and glides back. It follows the window width, so text that fits stays still.
+  const titleBox = get('header section')
+  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+  function fitTitles() {
+    for (const el of titleBox.children) {
+      let text = el.querySelector(':scope > .scroll')
+      if (!text || text.textContent !== el.textContent) {
+        text = document.createElement('span')
+        text.className = 'scroll'
+        text.textContent = el.textContent
+        el.replaceChildren(text)
       }
+      if (!el.clientWidth) continue
+      const overflow = el.scrollWidth - el.clientWidth
+      const long = overflow > 1
+      if (long) el.title = text.textContent
+      else el.removeAttribute('title')
+      el.classList.toggle('long', long && !reduced())
+      if (!long) continue
+      // Travel past the fade at the right edge so the last letters are clear.
+      const shift = overflow + 18
+      el.style.setProperty('--shift', -shift + 'px')
+      // Each glide is 35% of a cycle at about 40 px per second; the rest are short pauses.
+      el.style.setProperty('--scroll-time', Math.max(6, shift / 14).toFixed(1) + 's')
     }
   }
+  new ResizeObserver(fitTitles).observe(titleBox)
 
   // Prefer Spotify Desktop's own lyrics while the lyrics pane is open. Core reads them
   // from the signed-in Spotify app and sends them as ordinary lyric lines, so they use
@@ -402,7 +427,6 @@
     loadLines()
   }
   // Ease the lyrics pane closed instead of cutting it off.
-  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
   let closing = false
   document.addEventListener('click', e => {
     if (closing || automatic || lyrics.hidden || reduced() || !e.target.closest?.('#expand')) return
