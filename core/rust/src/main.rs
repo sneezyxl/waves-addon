@@ -301,7 +301,7 @@ fn main() {
                     if let Some(id)=app.track.as_ref().map(|t| t.0.clone()) {
                         // Spotify's highlight shows up a moment after the line starts.
                         let at=app.position().saturating_sub(250);
-                        let fresh=app.spotify_lines.update(&id,page,at,app.clock.3);
+                        let fresh=app.spotify_lines.update(&id,page,at,app.clock.3,Instant::now());
                         if let Some(rows)=fresh {
                             app.script("window.spotifyLyrics?.(true)");
                             app.media(Output::Event(lyrics::event(&id,rows)));

@@ -35,7 +35,14 @@ pub const CLOSED: &str = "Lyrics were closed in Spotify.";
 // ---------- Main thread: turn highlight changes into line start times ----------
 
 #[derive(Default)]
-pub struct Timing { track: String, lines: Vec<String>, times: Vec<Option<u64>>, current: Option<usize>, stale: u8 }
+pub struct Timing {
+    track: String, lines: Vec<String>, times: Vec<Option<u64>>, current: Option<usize>,
+    // When Spotify's lines last changed, and when Waves first saw a new song with old lines.
+    lines_at: Option<Instant>, switch_at: Option<Instant>,
+}
+
+// Spotify's page and Windows' media info change songs within a few seconds of each other.
+const SWITCH: Duration = Duration::from_secs(3);
 
 impl Timing {
     pub fn reset(&mut self) { *self = Timing::default(); }
@@ -43,17 +50,20 @@ impl Timing {
     pub fn active(&self) -> bool { !self.lines.is_empty() }
 
     // Returns the lines to send when anything the page shows changed.
-    pub fn update(&mut self, track: &str, page: Page, position: u64, duration: u64) -> Option<Vec<Value>> {
+    pub fn update(&mut self, track: &str, page: Page, position: u64, duration: u64, now: Instant) -> Option<Vec<Value>> {
         let mut changed = false;
-        // Spotify's page catches up with a new song a moment after Waves does. Wait a few
-        // reads for it rather than show the old song's lines.
-        if self.track != track && self.lines == page.lines && !self.lines.is_empty() && self.stale < 8 {
-            self.stale += 1;
-            return None;
+        if self.track != track && self.lines == page.lines && !self.lines.is_empty() {
+            // Same lines after a song change. If they changed just before it, Spotify was
+            // first and they are the new song's. Otherwise they are the old song's: wait
+            // for Spotify to catch up, but not forever (a song can repeat).
+            let fresh = self.lines_at.is_some_and(|t| now.duration_since(t) < SWITCH);
+            let since = *self.switch_at.get_or_insert(now);
+            if !fresh && now.duration_since(since) < SWITCH { return None; }
         }
-        self.stale = 0;
         if self.track != track || self.lines != page.lines {
-            *self = Timing { track: track.to_owned(), times: vec![None; page.lines.len()], lines: page.lines, current: None, stale: 0 };
+            let lines_at = if self.lines != page.lines { Some(now) } else { self.lines_at };
+            *self = Timing { track: track.to_owned(), times: vec![None; page.lines.len()], lines: page.lines,
+                current: None, lines_at, switch_at: None };
             changed = true;
         }
         if let Some(i) = page.current.filter(|i| *i < self.lines.len()) {
@@ -234,6 +244,7 @@ fn open_lyrics(spotify: &Spotify, proxy: &Proxy, may_open: &mut bool) -> LyricsP
 }
 
 const POLL: Duration = Duration::from_millis(250);
+const GAP: Duration = Duration::from_millis(2000);
 // Spotify may navigate away or change songs. Look for the lyrics again this often.
 const RESCAN: Duration = Duration::from_secs(2);
 
@@ -279,6 +290,7 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
     let (mut reader, mut scanned, mut may_open) = (None, Instant::now(), false);
     let mut want = false;
     let mut last: Option<Result<Page, &'static str>> = None;
+    let mut failing: Option<Instant> = None;
     loop {
         let wait = if want { rx.recv_timeout(POLL) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match wait {
@@ -287,6 +299,7 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
                 want = w;
                 while let Ok(w) = rx.try_recv() { want = w; }
                 last = None;
+                failing = None;
                 if !want { continue; }
                 scanned = Instant::now() - RESCAN;
                 may_open = true;
@@ -298,7 +311,15 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
             State::Lines(p) => Ok(p),
             State::Off(why) => Err(why),
         };
-        if last.as_ref() != Some(&now) {
+        // Spotify redraws its lyrics when a song changes. Ride out a short gap instead of
+        // flashing the LRCLIB fallback, unless the person closed lyrics in Spotify.
+        if let (Err(why), Some(Ok(_))) = (&now, &last) {
+            let since = *failing.get_or_insert_with(Instant::now);
+            if *why != CLOSED && since.elapsed() < GAP { continue; }
+        }
+        if now.is_ok() { failing = None; }
+        // Lines go out on every read so the main thread notices a song change at once.
+        if now.is_ok() || last.as_ref() != Some(&now) {
             last = Some(now.clone());
             let out = match now { Ok(p) => State::Lines(p), Err(why) => State::Off(why) };
             if proxy.send_event(crate::Action::SpotifyLyrics(out)).is_err() { return; }
@@ -321,14 +342,22 @@ fn start_times_follow_the_highlight() {
     let page = |current| Page { lines: vec!["a".into(), "b".into(), "c".into(), "d".into()], current };
     let starts = |rows: Vec<Value>| rows.iter().map(|r| r["startMs"].as_u64().unwrap()).collect::<Vec<_>>();
     let mut t = Timing::default();
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
     // Joined mid-song on line 2: earlier lines spread before it, later ones wait at the end.
-    assert_eq!(starts(t.update("t1", page(Some(2)), 9000, 60000).unwrap()), [3000, 6000, 9000, 60000]);
-    assert!(t.update("t1", page(Some(2)), 9500, 60000).is_none());
-    assert_eq!(starts(t.update("t1", page(Some(3)), 12000, 60000).unwrap()), [3000, 6000, 9000, 12000]);
+    assert_eq!(starts(t.update("t1", page(Some(2)), 9000, 60000, at(0)).unwrap()), [3000, 6000, 9000, 60000]);
+    assert!(t.update("t1", page(Some(2)), 9500, 60000, at(1)).is_none());
+    assert_eq!(starts(t.update("t1", page(Some(3)), 12000, 60000, at(10)).unwrap()), [3000, 6000, 9000, 12000]);
     // Seek back to line 1: later times stay valid, the seen ones are kept.
-    assert_eq!(starts(t.update("t1", page(Some(1)), 5000, 60000).unwrap()), [2500, 5000, 9000, 12000]);
-    // A new song waits for Spotify's page to change, then starts over.
-    assert!(t.update("t2", page(None), 0, 1000).is_none());
-    let other = Page { lines: vec!["x".into(), "y".into(), "z".into()], current: None };
-    assert_eq!(starts(t.update("t2", other, 0, 1000).unwrap()), [1000, 1000, 1000]);
+    assert_eq!(starts(t.update("t1", page(Some(1)), 5000, 60000, at(20)).unwrap()), [2500, 5000, 9000, 12000]);
+    // A new song with the old lines still showing waits for Spotify's page to change.
+    assert!(t.update("t2", page(None), 0, 1000, at(30)).is_none());
+    let other = || Page { lines: vec!["x".into(), "y".into(), "z".into()], current: None };
+    assert_eq!(starts(t.update("t2", other(), 0, 1000, at(31)).unwrap()), [1000, 1000, 1000]);
+    // Spotify switched first: its new lines arrive under the old song, then the song
+    // changes and the same lines are used at once.
+    assert!(t.update("t3", other(), 0, 1000, at(32)).is_some());
+    // A repeated song keeps its lines after a short wait.
+    assert!(t.update("t4", other(), 0, 1000, at(40)).is_none());
+    assert!(t.update("t4", other(), 0, 1000, at(44)).is_some());
 }

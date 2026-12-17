@@ -358,12 +358,30 @@
     if (next === spotifyState || spotifyState === 'idle') return
     const was = spotifyState
     spotifyState = next
-    if (on) { requested = true; return }
+    if (on) {
+      requested = true
+      if (!reduced()) lyrics.animate([{opacity: 0}, {opacity: 1}], {duration: 260, easing: 'ease-out'})
+      return
+    }
     if (lyrics.hidden || !current) return
     if (why && was === 'on') notify(why)
     requested = false
     loadLines()
   }
+  // Ease the lyrics pane closed instead of cutting it off.
+  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+  let closing = false
+  document.addEventListener('click', e => {
+    if (closing || automatic || lyrics.hidden || reduced() || !e.target.closest?.('#expand')) return
+    e.stopPropagation()
+    e.preventDefault()
+    closing = true
+    lyrics.animate([{opacity: 1, transform: 'none'}, {opacity: 0, transform: 'translateY(6px)'}],
+      {duration: 180, easing: 'ease-in', fill: 'forwards'}).finished.then(a => {
+      try { expand.click() } finally { closing = false }
+      for (const anim of lyrics.getAnimations()) anim.cancel()
+    })
+  }, true)
   new MutationObserver(wantSpotify).observe(panel, {attributes: true, attributeFilter: ['hidden'], subtree: true})
   wantSpotify()
   send('ready')
