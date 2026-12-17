@@ -1,16 +1,23 @@
 # Waves
 
-Control Spotify Desktop while playing World of Warcraft in borderless windowed mode. Waves is a floating Windows player with album art, playback controls, a seek bar and appearance settings. Spotify handles the audio. Waves uses Windows media controls and needs no separate Spotify login or developer key.
+A floating Spotify player for Windows. Keep your music in reach while you work, play or browse. Waves uses Spotify Desktop for audio and stays above your other windows.
 
-## Try the Windows preview
+## [Download Waves for Windows x64](https://github.com/sneezyxl/waves-addon/releases/download/v0.1.0-alpha.1/Waves-Windows-x64.zip)
 
-[Download the tested Windows x64 ZIP](https://github.com/sneezyxl/waves-addon/actions/runs/50031481402/artifacts/17105545776) · [Build details](https://github.com/sneezyxl/waves-addon/actions/runs/50031481402)
+[Preview release and checksum](https://github.com/sneezyxl/waves-addon/releases/tag/v0.1.0-alpha.1) · [All releases](https://github.com/sneezyxl/waves-addon/releases)
 
-This unsigned preview requires Windows 10 build 19041 or later, or Windows 11, with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Sign in to GitHub to download the build. Actions downloads expire after 30 days. For newer builds, open a successful [Waves Windows run on main](https://github.com/sneezyxl/waves-addon/actions/workflows/windows.yml?query=branch%3Amain) and select **Waves-Rust-Windows-x64** under **Artifacts**.
+1. Extract the ZIP and open **Waves.exe**. No installer, terminal or GitHub account required.
+2. Play a song in Spotify Desktop. Waves connects to one Spotify session with a usable timeline.
+3. Drag the header to move Waves. Use the gear to change appearance or quit.
 
-1. Extract the ZIP and open **Waves.exe**. No installer or PowerShell commands are required.
-2. Play a song in Spotify Desktop. Waves connects when it finds one Spotify session with a usable timeline.
-3. Drag the song header to reposition the player. Open the gear to change appearance or quit Waves.
+This unsigned preview supports Windows 10 (build 19041+) and Windows 11 with the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Windows may display a publisher warning.
+
+## What you can do
+
+- **Listen** — play, pause, skip or seek. Shuffle and repeat are available when Spotify exposes them to Windows. The speaker controls Spotify's Windows mixer session on the default audio output.
+- **Follow synced lyrics** — open the microphone and choose **Load synced lyrics**. While the panel is open, Waves sends track details to LRCLIB. Some songs have no timed lyrics. No audio is recorded.
+- **Search and save** — use the plus button to open Spotify for search, browsing, Liked Songs or playlists. Complete account changes in Spotify.
+- **Change the look** — choose an album palette, tint the background with Adaptive art or adjust Glass density and opacity. Waves does not capture your screen.
 
 | Shortcut | Action |
 | --- | --- |
@@ -20,7 +27,7 @@ This unsigned preview requires Windows 10 build 19041 or later, or Windows 11, w
 | Ctrl + Alt + Left / Right | Previous or next track |
 | Ctrl + Alt + Down / Up | Seek back or forward 10 seconds |
 
-Spotify may disable individual controls. Synced lyrics, DJ commentary and Discord integration are outside this preview.
+See the [player guide](core/rust/README.md) for limitations and memory behavior.
 
 ## Development
 
