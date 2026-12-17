@@ -7,6 +7,12 @@ Browse All, Music, Podcasts or Audiobooks without stopping playback. Choose
 Now Playing to return or select a tile to play that sample. Browsing uses
 local fixtures because the IPC contract does not expose a Spotify catalog.
 
+Use the magnifying glass to search all samples by title, artist or album.
+Select a result or press Enter for the first match. Escape returns to the
+previous view. The last five distinct selections appear when the field is
+empty and persist if browser storage is available. The desktop host hides
+the preview categories. Live search and playback by ID need core support.
+
 Click the speaker to show the volume slider. Unmute restores the previous
 level. Volume is simulated until the IPC contract supports reading and
 setting Spotify volume.
