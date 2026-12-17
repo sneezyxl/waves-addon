@@ -8,6 +8,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 0 || args is ["--smoke"])
+            return Desktop.Run(args.Length != 0);
+
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args is ["--test", var path]) return Tests.Run(path);
         if (args is ["--demo"])
@@ -17,16 +20,16 @@ internal static class Program
             foreach (var line in clock.Update(sample, 0)) Console.WriteLine(line);
             return 0;
         }
-        if (args.Length > 0 && args is not ["--overlay"])
+        if (args.Length > 0 && args is not (["--overlay"] or ["--console"]))
         {
-            Console.Error.WriteLine("Usage: Waves.Core [--overlay | --demo]");
+            Console.Error.WriteLine("Usage: Waves [--console | --overlay | --demo]");
             return 2;
         }
 
         using var stop = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
         ProbeWindow? window = null;
-        if (args.Length > 0)
+        if (args is ["--overlay"])
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             window = new ProbeWindow();

@@ -5,6 +5,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Backend build failed' }
     dotnet run --project Waves.Core.csproj --configuration Release --no-build -- --test ../docs/CONTRACT.md
     if ($LASTEXITCODE -ne 0) { throw 'Backend tests failed' }
+    $smoke = Start-Process -FilePath (Resolve-Path './bin/Release/net10.0-windows10.0.19041.0/Waves.exe') -ArgumentList '--smoke' -PassThru -WindowStyle Hidden
+    if (-not $smoke.WaitForExit(60000)) {
+        $smoke.Kill($true)
+        throw 'WebView2 smoke test timed out'
+    }
+    if ($smoke.ExitCode -ne 0) { throw "WebView2 smoke failed ($($smoke.ExitCode))" }
+    Write-Host 'WebView2 startup, playback, disconnect and reconnect passed.'
 } finally {
     Pop-Location
 }

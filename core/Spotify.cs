@@ -13,6 +13,32 @@ internal sealed class Spotify
     private readonly Action<string?> display;
     private readonly Action<string> write;
     private bool waiting;
+    private Track? current;
+    private long retryAt;
+
+    private static async Task<string?> Cover(Windows.Storage.Streams.IRandomAccessStreamReference thumbnail)
+    {
+        using var stream = await thumbnail.OpenReadAsync();
+        if (stream.Size is 0 or > 2097152) return null;
+        uint size = (uint)stream.Size;
+        using var reader = new Windows.Storage.Streams.DataReader(stream.GetInputStreamAt(0));
+        if (await reader.LoadAsync(size) != size) return null;
+        byte[] bytes = new byte[size];
+        reader.ReadBytes(bytes);
+        return ArtworkUrl(bytes);
+    }
+
+    internal static string? ArtworkUrl(byte[] bytes)
+    {
+        if (bytes.Length > 2097152) return null;
+        string? mime = bytes switch
+        {
+            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+            [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
+            _ => null
+        };
+        return mime == null ? null : "data:" + mime + ";base64," + Convert.ToBase64String(bytes);
+    }
 
     public Spotify(Action<string?> display, Action<string> write)
     {
@@ -33,6 +59,7 @@ internal sealed class Spotify
         if (!waiting) Console.Error.WriteLine("Waiting for one Spotify session with a usable timeline.");
         waiting = true;
         active = null;
+        current = null;
         clock.Reset();
         display(null);
     }
@@ -44,9 +71,29 @@ internal sealed class Spotify
         if (session is null) { Disconnect(); return; }
 
         var media = await session.TryGetMediaPropertiesAsync();
+        if (media is null || string.IsNullOrWhiteSpace(media.Title)) { Disconnect(); return; }
+        var key = new Track(media.Title, media.Artist ?? "", media.AlbumTitle ?? "");
+        if (current is null || (current with { Artwork = null }) != key)
+        {
+            current = key;
+            retryAt = 0;
+        }
+        if (current.Artwork == null && Environment.TickCount64 >= retryAt && media.Thumbnail is { } thumbnail)
+        {
+            retryAt = Environment.TickCount64 + 15000;
+            try
+            {
+                var url = await Cover(thumbnail).WaitAsync(TimeSpan.FromMilliseconds(500));
+                current = key with { Artwork = url };
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine("Artwork unavailable. Using the fallback palette.");
+            }
+        }
         var info = session.GetPlaybackInfo();
         var time = session.GetTimelineProperties();
-        if (media is null || string.IsNullOrWhiteSpace(media.Title) || info is null ||
+        if (info is null ||
             time is null || time.EndTime <= TimeSpan.Zero ||
             info.PlaybackStatus is not (Status.Playing or Status.Paused))
         {
@@ -57,7 +104,7 @@ internal sealed class Spotify
         active = session;
         waiting = false;
         double rate = info.PlaybackRate ?? 1;
-        var sample = new Sample(new Track(media.Title, media.Artist ?? "", media.AlbumTitle ?? ""),
+        var sample = new Sample(current,
             time.EndTime.Ticks / TimeSpan.TicksPerMillisecond,
             Math.Max(0, time.Position.Ticks / TimeSpan.TicksPerMillisecond),
             info.PlaybackStatus == Status.Playing, time.LastUpdatedTime.UtcTicks,
