@@ -1,5 +1,6 @@
 // Exercise the actual embedded player, including a taller menu, before confirming IPC.
 ;(async () => {
+  window.ipc.postMessage('smoke-fail:begin')
   const get = selector => document.querySelector(selector)
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   async function fits(selectors) {
@@ -48,4 +49,4 @@
     }
     fail('baseline')
   } else fail('final')
-})()
+})().catch(e => window.ipc.postMessage('smoke-fail:error-' + String(e && e.message || e).slice(0, 60)))
