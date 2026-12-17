@@ -39,7 +39,7 @@ See [Discord Game Overlay](https://support.discord.com/hc/en-us/articles/2176597
 1. Use core/<feature> or ui/<feature>. Keep shared work in a separate PR. Never combine both feature folders. Use separate checkouts for parallel agents.
 2. Provide ci.ps1 to build and test from the folder, fail on errors and document prerequisites. The build-free UI preview can instead use its documented Node syntax checks and Edge test.cjs suite. Pin dependencies and commit lockfiles. No real Spotify credentials or game install in CI.
 3. Run the same command locally. Attach evidence for focus, performance, palette or rendering changes. Report missing coverage explicitly.
-4. GitHub requires zero general approvals. For each ready folder PR, enable GitHub auto-merge while validation runs or use `gh pr merge <number> --auto --squash`. Keep unfinished work in draft. Update stale branches from main and resolve open conversations. Check outside contributions and changes to CI manually. The locked documents below retain their separate sign-off policy.
+4. GitHub requires zero general approvals. Ready same-repository PRs to main from @sneezyxl on `core/*` and @rdzaugie on `ui/*` automatically squash-merge after Waves validation passes. Keep unfinished work in draft. The isolated merge job checks the tested head and respects branch rules. If blocked, update from main or resolve conversations and rerun the failed job. Forks, shared changes and other author/branch combinations require manual merging. The locked documents below retain their separate sign-off policy.
 5. Changes to AGENTS.md or docs/CONTRACT.md require an explicit human request and a separate PR with both humans' approval. A bot comment cannot grant approval.
 
 ## What CI proves
