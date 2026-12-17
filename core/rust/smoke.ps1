@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = 'Stop'
 function Get-WavesSample([int]$root) {
-    $rows = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' OR ProcessId=$root" -Property ProcessId,ParentProcessId,PrivatePageCount,KernelModeTime,UserModeTime,WorkingSetSize
+    $rows = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' OR ProcessId=$root" -Property ProcessId,ParentProcessId,PrivatePageCount,HandleCount,KernelModeTime,UserModeTime,WorkingSetSize
     $ids = @($root)
     do {
         $prev = $ids.Count
@@ -11,7 +11,7 @@ function Get-WavesSample([int]$root) {
     $hostRow = $tree | Where-Object { $_.ProcessId -eq $root }
     if (!$hostRow) { throw "Incomplete tree $root" }
     $cpu = ($tree | ForEach-Object { ([double]$_.KernelModeTime + [double]$_.UserModeTime)/10000 } | Measure-Object -Sum).Sum
-    [pscustomobject]@{hostMB=$hostRow.PrivatePageCount/1MB; totalMB=($tree|Measure-Object PrivatePageCount -Sum).Sum/1MB; cpu=$cpu; count=$tree.Count; ids=($ids | Sort-Object) -join ','}
+    [pscustomobject]@{handles=$hostRow.HandleCount; hostMB=$hostRow.PrivatePageCount/1MB; totalMB=($tree|Measure-Object PrivatePageCount -Sum).Sum/1MB; cpu=$cpu; count=$tree.Count; ids=($ids | Sort-Object) -join ','}
 }
 
 $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $Exe).Path)
@@ -29,7 +29,7 @@ try {
         }
         Start-Sleep -Milliseconds 2800
         $sample = Get-WavesSample $proc.Id
-        Write-Host ("WAVES MEM {0} host={1:N2} MiB tree={2:N2} MiB processes={3}" -f $phase,$sample.hostMB,$sample.totalMB,$sample.count)
+        Write-Host ("WAVES MEM {0} host={1:N2} MiB tree={2:N2} MiB processes={3} hostHandles={4}" -f $phase,$sample.hostMB,$sample.totalMB,$sample.count,$sample.handles)
         if ($phase -notlike 'hidden*' -and $sample.count -lt 2) { throw 'Missing WebView2' }
     }
     if (!$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'Rust player exit failed' }
