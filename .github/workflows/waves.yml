@@ -44,3 +44,29 @@ jobs:
               } finally { Pop-Location }
             } else { Write-Host "$folder is documentation only. No application tests yet." }
           }
+
+  merge:
+    name: Merge passing owner PR
+    needs: gate
+    if: >-
+      success() &&
+      github.repository == 'sneezyxl/waves-addon' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      !github.event.pull_request.draft &&
+      ((github.event.pull_request.user.login == 'sneezyxl' && startsWith(github.head_ref, 'core/')) ||
+       (github.event.pull_request.user.login == 'rdzaugie' && startsWith(github.head_ref, 'ui/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Isolated runner. No checkout, PR scripts, caches or artifacts.
+      - name: Squash only the tested head under normal branch rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TESTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$TESTED_SHA"
