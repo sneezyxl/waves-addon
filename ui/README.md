@@ -4,10 +4,21 @@ Open index.html in Edge. Press play to simulate playback and use the microphone
 to expand or collapse synced lyrics. Skip twice to try a track without lyrics.
 The preview uses original generated covers and sample text. It produces no audio.
 Open the gear in Now Playing to choose Album art (default), Light, Dark,
-System or Glass. System follows the device color preference. Glass blurs
-the cover behind the player. Higher density darkens the tint without fading
-the controls. The native window remains opaque. Preferences persist when
-local storage is available and otherwise last for the current session.
+System, Glass or the preview-only Adaptive Game. System follows the device
+color preference. Glass density darkens the blurred cover. Background opacity
+fades the entire Glass or Adaptive Game background independently of the controls.
+At 0% only the preview scene is visible behind the controls.
+
+Switch between Forest, Snow, Canyon and Night to test sampled colors. The
+preview samples a synthetic canvas, never the screen. Automatic contrast
+estimates light or dark text from the scene and tint. Turning it off fixes
+text to white. Smooth transitions respect reduced motion. Preferences persist
+where browser storage is available, otherwise only for this session.
+
+The native host remains opaque. Lowering Glass opacity there reveals the
+host background. Live adaptation needs native transparency, overlay-excluded
+scene sampling and an agreed way to send stable color samples to the UI.
+The current IPC contract provides none of these. No game capture is active.
 
 Browse All, Music, Podcasts or Audiobooks without stopping playback. Choose
 Now Playing to return or select a tile to play that sample. Browsing uses

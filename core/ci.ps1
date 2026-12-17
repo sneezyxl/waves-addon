@@ -21,11 +21,7 @@ try {
 
 Push-Location "$PSScriptRoot/rust"
 try {
-    cargo fmt
-    Get-ChildItem src/*.rs | ForEach-Object {
-        Write-Host "SOURCE|$($_.Name)"
-        Get-Content $_ | ForEach-Object { Write-Host "LINE|$_" }
-    }
+    git ls-files .. | ForEach-Object { Write-Host "Tracked $_" }
     cargo test --locked
     if ($LASTEXITCODE) { throw 'Rust tests failed' }
     cargo build --locked

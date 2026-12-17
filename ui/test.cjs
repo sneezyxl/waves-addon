@@ -31,6 +31,28 @@ function browserTest() {
     check(+panel.style.getPropertyValue('--tint') > +tint && get('#glass-options output').value==='85%','density')
     const prefs = JSON.parse(localStorage.getItem('waves.appearance.v1'))
     check(prefs.mode==='glass' && prefs.density===85,'stored appearance')
+    const alpha = get('#opacity'), surface = get('#surface'), scene = get('#scene')
+    alpha.value = 0
+    alpha.oninput()
+    check(getComputedStyle(surface).opacity==='0' && getComputedStyle(panel).backgroundColor==='rgba(0, 0, 0, 0)','clear background')
+    check(getComputedStyle(get('#play')).opacity==='1' && !get('#scenery').hidden,'controls stay visible')
+    get('[value=game]').click()
+    scene.value = 'Snow'
+    scene.onchange()
+    const snow = panel.style.getPropertyValue('--surface')
+    check(panel.style.getPropertyValue('--ink')==='black','snow contrast')
+    get('#contrast').click()
+    check(panel.style.getPropertyValue('--ink')==='white','manual contrast')
+    get('#contrast').click()
+    get('#smooth').click()
+    check(!panel.classList.contains('smooth'),'disable transitions')
+    scene.value = 'Night'
+    scene.onchange()
+    check(panel.style.getPropertyValue('--ink')==='white' && snow!==panel.style.getPropertyValue('--surface'),'night theme')
+    alpha.value = 100
+    alpha.oninput()
+    check(getComputedStyle(surface).opacity==='1' && get('#frost').hidden,'opaque adaptive surface')
+    check(JSON.parse(localStorage.getItem('waves.appearance.v1')).smooth===false,'stored effects')
     dark.click()
     check(get('#glass-options').hidden,'hide density')
     gear.click()

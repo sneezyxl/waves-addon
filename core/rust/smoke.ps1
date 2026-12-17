@@ -14,7 +14,7 @@ function Get-WavesSample([int]$root) {
     [pscustomobject]@{hostMB=$hostRow.PrivatePageCount/1MB; totalMB=($tree|Measure-Object PrivatePageCount -Sum).Sum/1MB; cpu=$cpu; count=$tree.Count; ids=($ids | Sort-Object) -join ','}
 }
 
-$work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
+$work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
 $proc = Start-Process -FilePath (Resolve-Path $Exe).Path -ArgumentList '--smoke' -WorkingDirectory $work.FullName -PassThru -WindowStyle Hidden
 try {
     foreach ($phase in 'visible','hidden','restored') {

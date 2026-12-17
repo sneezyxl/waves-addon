@@ -1,8 +1,12 @@
-use wry::{WebView, WebViewBuilder};
-use tao::{window::Window, event_loop::EventLoopProxy};
 use crate::Action;
+use tao::{event_loop::EventLoopProxy, window::Window};
+use wry::{WebView, WebViewBuilder};
 
-pub fn create(window: &Window, proxy: EventLoopProxy<Action>, generation: u64) -> wry::Result<WebView> {
+pub fn create(
+    window: &Window,
+    proxy: EventLoopProxy<Action>,
+    generation: u64,
+) -> wry::Result<WebView> {
     let html = include_str!("../../../ui/index.html")
         .replace(r#"<link rel="stylesheet" href="player.css">"#, &format!(
             r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -17,7 +21,7 @@ pub fn create(window: &Window, proxy: EventLoopProxy<Action>, generation: u64) -
         .replace(r#"<script src="preview.js"></script>"#, &format!("<script>{}</script>",include_str!("host.js")));
     WebViewBuilder::new()
         .with_html(html)
-        .with_background_color((16,18,21,255))
+        .with_background_color((16, 18, 21, 255))
         .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_ipc_handler(move |request| {
             let _ = proxy.send_event(Action::Page(generation, request.body().clone()));

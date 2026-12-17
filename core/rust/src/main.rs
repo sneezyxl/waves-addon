@@ -5,14 +5,26 @@ mod page;
 mod worker;
 
 use media::{Control, Output};
+use std::{
+    sync::mpsc::SyncSender,
+    time::{Duration, Instant},
+};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
 use worker::Request;
-use std::{time::{Duration, Instant}, sync::mpsc::SyncSender};
-use tao::{dpi::LogicalSize, event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy}, window::{Window, WindowBuilder}};
 use wry::WebView;
 
 enum Action {
-    Page(u64,String), Media(u64,Output), Key(Control), ClickThrough, Hide,
+    Page(u64, String),
+    Media(u64, Output),
+    Key(Control),
+    ClickThrough,
+    Hide,
+    CanRestore,
 }
 
 struct Host {
@@ -34,11 +46,12 @@ impl Host {
         self.hidden = false;
         self.ready = false;
         self.idle = None;
-        self.view = Some(page::create(&self.window,self.proxy.clone(),self.epoch)
-            .unwrap_or_else(|_| {
+        self.view = Some(
+            page::create(&self.window, self.proxy.clone(), self.epoch).unwrap_or_else(|_| {
                 native::alert("Cannot open the player. Check the Microsoft Edge WebView2 Runtime.");
                 std::process::exit(1)
-            }));
+            }),
+        );
     }
 
     fn sleep(&mut self, manual: bool) {
@@ -50,17 +63,21 @@ impl Host {
         self.connected = false;
         self.idle = None;
         if manual {
-            if let Some(tx) = &self.tx { let _ = tx.send(Request::Visible(self.epoch,false)); }
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(Request::Visible(self.epoch, false));
+            }
         } else if let Some(tx) = &self.tx {
-            let _ = tx.send(Request::Visible(self.epoch,true));
+            let _ = tx.send(Request::Visible(self.epoch, true));
         }
     }
 
     fn script(&self, script: &str) {
-        if let Some(view) = &self.view { let _ = view.evaluate_script(script); }
+        if let Some(view) = &self.view {
+            let _ = view.evaluate_script(script);
+        }
     }
 
-    fn command(&self,c: Control) {
+    fn command(&self, c: Control) {
         if let Some(tx) = &self.tx {
             if tx.try_send(Request::Command(c)).is_err() {
                 self.script("notify('Player busy')");
@@ -72,7 +89,7 @@ impl Host {
         match output {
             Output::Waiting if self.connected => {
                 self.connected = false;
-                self.idle = Some(Instant::now()+Duration::from_secs(10));
+                self.idle = Some(Instant::now() + Duration::from_secs(10));
                 self.script("deliver(null)");
             }
             Output::Waiting => {}
@@ -93,18 +110,38 @@ impl Host {
 
 fn main() {
     let smoke = std::env::args().any(|arg| arg == "--smoke");
-    if !smoke && !native::first_instance() { return; }
+    if !smoke && !native::first_instance() {
+        return;
+    }
     let events = EventLoopBuilder::<Action>::with_user_event().build();
-    let window = WindowBuilder::new().with_title("Waves")
-        .with_inner_size(LogicalSize::new(390.,228.)).with_visible(false)
-        .with_decorations(false).with_resizable(false).with_always_on_top(true)
-        .build(&events).unwrap();
+    let window = WindowBuilder::new()
+        .with_title("Waves")
+        .with_inner_size(LogicalSize::new(390., 228.))
+        .with_visible(false)
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_always_on_top(true)
+        .build(&events)
+        .unwrap();
     native::round(&window);
     let proxy = events.create_proxy();
-    if !smoke { native::hotkeys(proxy.clone()); }
-    let mut app = Host { view: None, window, tx: (!smoke).then(|| worker::start(proxy.clone())),
-        proxy, epoch:0, ready:false, hidden:false, locked:false, connected:false, idle:None };
+    if !smoke {
+        native::hotkeys(proxy.clone());
+    }
+    let mut app = Host {
+        view: None,
+        window,
+        tx: (!smoke).then(|| worker::start(proxy.clone())),
+        proxy,
+        epoch: 0,
+        ready: false,
+        hidden: false,
+        locked: false,
+        connected: false,
+        idle: None,
+    };
     app.show();
+    let mut can_restore = false;
     let mut phase = 0;
     let mut deadline = None;
     events.run(move |event,_,flow| {
@@ -130,7 +167,7 @@ fn main() {
                 _ => if let Some(c) = media::parse(&msg) {
                     if smoke && c == Control::Toggle {
                         let label = if phase==0 { "visible" } else { "restored" };
-                        std::fs::write(label,"ready").unwrap();
+                        mark(label);
                         deadline = Some(Instant::now()+Duration::from_secs(5));
                     } else { app.command(c); }
                 }
@@ -144,18 +181,19 @@ fn main() {
                         else { "notify('Click-through off')" });
                 }
             }
+            Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
                 if app.view.is_some() { app.sleep(true); } else { app.show(); }
             }
             _ => {}
         }
-        if app.idle.is_some_and(|at| Instant::now()>=at) { app.sleep(false); }
+        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { app.sleep(false); } }
         if smoke && deadline.is_some_and(|at| Instant::now()>=at) {
             deadline = None;
             match phase {
                 0 => {
                     app.sleep(true);
-                    std::fs::write("hidden","ready").unwrap();
+                    mark("hidden");
                     deadline = Some(Instant::now()+Duration::from_secs(6));
                 }
                 1 => app.show(),
@@ -167,13 +205,30 @@ fn main() {
     });
 }
 
-fn fixtures() -> impl Iterator<Item=serde_json::Value> {
-    include_str!("../../../docs/CONTRACT.md").lines().filter(|l| l.starts_with('{'))
+fn fixtures() -> impl Iterator<Item = serde_json::Value> {
+    include_str!("../../../docs/CONTRACT.md")
+        .lines()
+        .filter(|l| l.starts_with('{'))
         .map(|line| serde_json::from_str(line).unwrap())
 }
 
 #[test]
 fn contract_commands() {
-    let commands: Vec<_> = fixtures().filter_map(|v| media::parse(&v.to_string())).collect();
-    assert_eq!(commands,[Control::Toggle, Control::Next, Control::Prev, Control::Seek(30000)]);
+    let commands: Vec<_> = fixtures()
+        .filter_map(|v| media::parse(&v.to_string()))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            Control::Toggle,
+            Control::Next,
+            Control::Prev,
+            Control::Seek(30000)
+        ]
+    );
+}
+
+fn mark(label: &str) {
+    use std::fs::OpenOptions;
+    OpenOptions::new().write(true).create_new(true).open(label).unwrap();
 }
