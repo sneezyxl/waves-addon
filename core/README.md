@@ -1,6 +1,6 @@
 # Waves backend
 
-The Windows player is built in Rust. See [the player guide](rust/README.md) for shortcuts, setup and memory behavior. The backend owns SMTC, the native window, global shortcuts and the WebView2 host. Frontend assets are embedded from the sibling ui folder during compilation. The [IPC contract](../docs/CONTRACT.md) defines the JSON boundary.
+The Windows player is built in Rust. See [the player guide](rust/README.md) for shortcuts, setup and memory behavior. The backend owns SMTC, the native window, global shortcuts and the WebView2 host. Frontend assets are embedded from the sibling ui folder during compilation. The [IPC contract](../docs/CONTRACT.md) defines the JSON boundary. For a map of how every part of core fits together, with links to each file, read [How core works](ARCHITECTURE.md).
 
 ## Development
 
