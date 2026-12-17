@@ -208,3 +208,11 @@ pub fn has_webview(window: &Window) -> bool {
         !FindWindowExW(h.hwnd.get() as _, null_mut(), wide("WRY_WEBVIEW").as_ptr(), null()).is_null()
     }
 }
+
+// True while the primary mouse button is held, as during the native edge-sizing loop.
+pub fn left_button_down() -> bool {
+    let button = unsafe {
+        if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON }
+    };
+    unsafe { GetAsyncKeyState(button as i32) as u16 & 0x8000 != 0 }
+}

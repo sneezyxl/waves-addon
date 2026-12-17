@@ -24,7 +24,7 @@ try {
     foreach ($phase in 'visible0','hidden0','visible2','hidden2','visible4','hidden4','visible6','hidden6','visible8') {
         $limit = [DateTime]::UtcNow.AddSeconds(45)
         while (!(Test-Path (Join-Path $work.FullName $phase))) {
-            if ($proc.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Rust player failed at $phase" }
+            if ($proc.HasExited -or [DateTime]::UtcNow -gt $limit) { throw "Rust player failed at $phase. Markers: $((Get-ChildItem $work.FullName -Name) -join ', ')" }
             Start-Sleep -Milliseconds 100
         }
         Start-Sleep -Milliseconds 2800

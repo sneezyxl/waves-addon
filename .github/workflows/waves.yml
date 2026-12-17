@@ -69,4 +69,4 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           TESTED_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$TESTED_SHA"
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --auto --match-head-commit "$TESTED_SHA"
