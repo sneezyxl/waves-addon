@@ -56,8 +56,7 @@ button:disabled { opacity:.38; cursor:default }
   border:0; padding:0 12px; background:var(--ink); color:var(--paper); cursor:text; user-select:text }
 #library button { width:auto; padding:0 14px; height:34px; background:color-mix(in srgb,currentColor 14%,transparent) }
 #library small { margin:0 }
-#results { max-height:176px; overflow-y:auto; margin-top:10px; scrollbar-width:thin;
-  scrollbar-color:color-mix(in srgb,currentColor 30%,transparent) transparent }
+#results { max-height:176px; overflow-y:auto; margin-top:10px }
 #results strong { font-size:12px; font-weight:600; opacity:.7; margin:8px 0 2px; text-transform:uppercase; letter-spacing:.04em }
 #results strong:first-child { margin-top:0 }
 #library #results .result { display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
@@ -75,3 +74,18 @@ main[data-theme=glass] #player { text-shadow:0 1px 4px #0009 }
 #library div { flex-wrap:wrap }
 #library #results { display:block }
 #library #spotifySearch { flex-wrap:nowrap }
+
+/* Spotify-style overlay scrollbars: a thin rounded thumb, no arrows or track, shown on hover.
+   ui/player.css sets scrollbar-width:thin, which makes Chromium draw the Windows bar with
+   arrows and ignore ::-webkit-scrollbar, so reset it for the panes that scroll. The thumb
+   uses the theme's ink colour, faint at rest and brighter while hovered or dragged. */
+#lyrics, #results, main { scrollbar-width:auto; scrollbar-color:auto }
+#lyrics::-webkit-scrollbar, #results::-webkit-scrollbar, main::-webkit-scrollbar { width:10px; height:10px; background:transparent }
+#lyrics::-webkit-scrollbar-button, #results::-webkit-scrollbar-button, main::-webkit-scrollbar-button { display:none; width:0; height:0 }
+#lyrics::-webkit-scrollbar-track, #results::-webkit-scrollbar-track, main::-webkit-scrollbar-track { background:transparent }
+#lyrics::-webkit-scrollbar-thumb, #results::-webkit-scrollbar-thumb, main::-webkit-scrollbar-thumb { min-height:28px; border:3px solid transparent; border-radius:5px;
+  background:color-mix(in srgb,var(--ink) 22%,transparent) padding-box }
+#lyrics:hover::-webkit-scrollbar-thumb, #results:hover::-webkit-scrollbar-thumb, main:hover::-webkit-scrollbar-thumb { background-color:color-mix(in srgb,var(--ink) 40%,transparent) }
+#lyrics::-webkit-scrollbar-thumb:hover, #results::-webkit-scrollbar-thumb:hover, main::-webkit-scrollbar-thumb:hover,
+#lyrics::-webkit-scrollbar-thumb:active, #results::-webkit-scrollbar-thumb:active, main::-webkit-scrollbar-thumb:active { background-color:color-mix(in srgb,var(--ink) 65%,transparent) }
+#lyrics::-webkit-scrollbar-corner, #results::-webkit-scrollbar-corner, main::-webkit-scrollbar-corner { background:transparent }
