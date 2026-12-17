@@ -18,3 +18,12 @@ try {
 } finally {
     Pop-Location
 }
+
+Push-Location "$PSScriptRoot/rust"
+try {
+    cargo check --tests
+    if ($LASTEXITCODE) { throw 'Rust check failed' }
+} finally {
+    Get-Content Cargo.lock | ForEach-Object { Write-Host "LOCK|$_" }
+    Pop-Location
+}

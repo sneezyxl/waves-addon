@@ -1,0 +1,155 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::time::{Instant, Duration, SystemTime, UNIX_EPOCH};
+use windows::{core::Result, Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+}, Storage::Streams::{DataReader, IRandomAccessStreamReference}};
+
+fn spotify(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    matches!(id.as_str(), "spotify" | "spotify.exe" | "spotifyab.spotifymusic_zpdnekdrzrea0!spotify")
+        || id.ends_with("\\spotify.exe")
+}
+
+fn select(manager: &Manager) -> Result<Option<Session>> {
+    let sessions = manager.GetSessions()?;
+    let mut found = None;
+    for i in 0..sessions.Size()? {
+        let s = sessions.GetAt(i)?;
+        if spotify(&s.SourceAppUserModelId()?.to_string()) {
+            if found.is_some() { return Ok(None); }
+            found = Some(s);
+        }
+    }
+    Ok(found)
+}
+
+fn artwork(reference: IRandomAccessStreamReference) -> Result<Option<String>> {
+    let stream = reference.OpenReadAsync()?.get()?;
+    let size = stream.Size()?;
+    if !(8..=2097152).contains(&size) { return Ok(None); }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+    if reader.LoadAsync(size as u32)?.get()? != size as u32 { return Ok(None); }
+    let mut bytes = vec![0; size as usize];
+    reader.ReadBytes(&mut bytes)?;
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { "png" }
+        else if bytes.starts_with(&[255,216,255]) { "jpeg" }
+        else { return Ok(None) };
+    Ok(Some(format!("data:image/{mime};base64,{}", STANDARD.encode(bytes))))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control { Toggle, Next, Prev, Seek(i64), Jump(i64) }
+
+pub fn parse(input: &str) -> Option<Control> {
+    let v: Value = serde_json::from_str(input).ok()?;
+    if v.as_object()?.len() != 2 { return None; }
+    let p = v["payload"].as_object()?;
+    match (v["type"].as_str()?, p.len()) {
+        ("player_toggle_play",0) => Some(Control::Toggle),
+        ("player_next",0) => Some(Control::Next),
+        ("player_prev",0) => Some(Control::Prev),
+        ("player_seek",1) => Some(Control::Seek(p.get("positionMs")?.as_i64()?.max(0))),
+        _ => None,
+    }
+}
+
+fn position(raw: i64, stamp: i64, playing: bool, rate: f64, duration: i64) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+    let age = now.saturating_add(11644473600000).saturating_sub(stamp / 10000);
+    let advance = if playing && stamp > 0 && age > 0 { (age as f64 * rate) as i64 } else { 0 };
+    (raw / 10000).saturating_add(advance).clamp(0,duration)
+}
+
+#[derive(Default)]
+pub struct Player {
+    manager: Option<Manager>,
+    key: Option<(String,String,String,String,i64)>,
+    id: u64,
+    retry: Option<Instant>,
+    last_tick: Option<(i64,bool)>,
+}
+
+pub enum Output { Event(Value), Waiting, Rejected }
+
+impl Player {
+    pub fn clear(&mut self) {
+        self.manager = None;
+        self.key = None;
+        self.last_tick = None;
+        self.retry = None;
+    }
+
+    pub fn poll(&mut self, command: Option<Control>, mut emit: impl FnMut(Output)) {
+        if !matches!(self.sample(command, &mut emit), Ok(true)) {
+            self.clear();
+            emit(Output::Waiting);
+        }
+    }
+
+    fn sample(&mut self, command: Option<Control>, emit: &mut impl FnMut(Output)) -> Result<bool> {
+        if self.manager.is_none() { self.manager = Some(Manager::RequestAsync()?.get()?); }
+        let Some(s) = select(self.manager.as_ref().unwrap())? else { return Ok(false) };
+        let media = s.TryGetMediaPropertiesAsync()?.get()?;
+        let info = s.GetPlaybackInfo()?;
+        let time = s.GetTimelineProperties()?;
+        let duration = time.EndTime()?.Duration / 10000;
+        let playing = match info.PlaybackStatus()? {
+            Status::Playing => true, Status::Paused => false, _ => return Ok(false),
+        };
+        let rate = info.PlaybackRate().and_then(|r| r.Value()).ok()
+            .filter(|v| v.is_finite() && *v > 0.).unwrap_or(1.);
+        let pos = position(time.Position()?.Duration,time.LastUpdatedTime()?.UniversalTime,playing,rate,duration.max(0));
+        let key = (s.SourceAppUserModelId()?.to_string(),media.Title()?.to_string(),
+            media.Artist()?.to_string(),media.AlbumTitle()?.to_string(),duration);
+        if key.1.trim().is_empty() || duration <= 0 { return Ok(false); }
+        let changed = self.key.as_ref() != Some(&key);
+        if let Some(c) = command {
+            let accepted = (|| -> Result<bool> { match c {
+                Control::Toggle => s.TryTogglePlayPauseAsync()?.get(),
+                Control::Next => s.TrySkipNextAsync()?.get(),
+                Control::Prev => s.TrySkipPreviousAsync()?.get(),
+                Control::Seek(_) if changed => Ok(false),
+                Control::Seek(n) | Control::Jump(n) => {
+                    let target = if matches!(c,Control::Jump(_)) {pos.saturating_add(n)} else {n};
+                    s.TryChangePlaybackPositionAsync(target.clamp(0,duration)*10000)?.get()
+                }
+            }})();
+            if !accepted.unwrap_or(false) { emit(Output::Rejected); }
+        }
+        if changed {
+            self.id += 1;
+            self.last_tick = None;
+            self.retry = Some(Instant::now());
+        }
+        let id = self.id.to_string();
+        if self.retry.is_some_and(|at| Instant::now() >= at) {
+            let url = media.Thumbnail().and_then(artwork).ok().flatten();
+            self.retry = url.is_none().then(|| Instant::now()+Duration::from_secs(15));
+            if changed || url.is_some() {
+                emit(Output::Event(json!({"type":"track_updated","payload":{
+                    "trackId":id,"title":key.1,"artist":key.2,"album":key.3,
+                    "durationMs":duration,"artworkUrl":url}})));
+            }
+        }
+        self.key = Some(key);
+        if self.last_tick != Some((pos,playing)) {
+            emit(Output::Event(json!({"type":"timeline_tick","payload":{
+                "trackId":id,"positionMs":pos,"playing":playing}})));
+            self.last_tick = Some((pos,playing));
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+fn identity_and_commands() {
+    assert!(spotify(r"C:\Music\Spotify.exe"));
+    assert!(!spotify("notspotify.exe"));
+    assert!(!spotify("chrome.exe"));
+    assert_eq!(parse(r#"{"type":"player_next","payload":{"extra":1}}"#),None);
+    assert_eq!(position(300000,0,true,1.,20),20);
+    assert_eq!(position(-1,0,false,1.,20),0);
+}
