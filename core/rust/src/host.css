@@ -22,4 +22,3 @@ main[hidden], #waiting[hidden] { display:none }
 #waiting { color:#eff3ff; padding:24px; line-height:1.5 }
 #waiting strong { display:block; font-size:19px; margin-bottom:8px }
 #notice { z-index:4 }
-#settings, #appearance { display:none !important }

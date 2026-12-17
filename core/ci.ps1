@@ -21,9 +21,16 @@ try {
 
 Push-Location "$PSScriptRoot/rust"
 try {
-    cargo check --tests
-    if ($LASTEXITCODE) { throw 'Rust check failed' }
+    cargo fmt
+    Get-ChildItem src/*.rs | ForEach-Object {
+        Write-Host "SOURCE|$($_.Name)"
+        Get-Content $_ | ForEach-Object { Write-Host "LINE|$_" }
+    }
+    cargo test --locked
+    if ($LASTEXITCODE) { throw 'Rust tests failed' }
+    cargo build --locked
+    if ($LASTEXITCODE) { throw 'Rust build failed' }
+    ./smoke.ps1 -Exe ./target/debug/waves.exe
 } finally {
-    Get-Content Cargo.lock | ForEach-Object { Write-Host "LOCK|$_" }
     Pop-Location
 }
