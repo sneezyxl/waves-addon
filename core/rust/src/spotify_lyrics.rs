@@ -253,7 +253,15 @@ fn step(reader: &mut Option<Reader>, client: &IUIAutomation, scanned: &mut Insta
     }
     match r.read() {
         Some(page) => State::Lines(page),
-        None => State::Off("Spotify has no lyrics for this song."),
+        // The lines vanish first when the person closes lyrics in Spotify. Check the
+        // button right away so Waves closes its pane instead of flashing a fallback.
+        None => {
+            *scanned = Instant::now() - RESCAN;
+            match open_lyrics(&r.spotify, proxy, &mut false) {
+                LyricsPage::Closed => State::Off(CLOSED),
+                _ => State::Off("Spotify has no lyrics for this song."),
+            }
+        }
     }
 }
 

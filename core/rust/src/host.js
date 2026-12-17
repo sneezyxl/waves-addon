@@ -55,6 +55,7 @@
   // active: the person turned lyrics on and agreed to LRCLIB lookups. It survives songs,
   // other panels, hides and reconnects. Only closing lyrics with its own button clears it.
   let current = null, requested = false, active = false, automatic = false
+  let spotifyState = 'idle'
   let anchor = null, timer
   function stopClock() { clearInterval(timer); anchor = null }
   function updateClock() {
@@ -242,6 +243,11 @@
 
   function loadLines() {
     if (requested || !current || lyrics.hidden) return
+    // Wait for Spotify's own lyrics first. LRCLIB is only the fallback.
+    if (spotifyState !== 'off') {
+      if (spotifyState !== 'on') lyrics.replaceChildren()
+      return
+    }
     if (!active) {
       const permit = document.createElement('button')
       permit.id = 'fetchLyrics'
@@ -307,6 +313,8 @@
     }
     if (event.type === 'lyrics_updated' && p.trackId === current?.trackId) requested = true
     receive(event)
+    // Keep the pane quiet between songs while Spotify's next lines load.
+    if (changed && spotifyState !== 'off' && !lyrics.hidden) lyrics.replaceChildren()
     if (changed) {
       get('#scene').onchange()
       if (lyrics.hidden) restoreLyrics()
@@ -326,26 +334,33 @@
   // Prefer Spotify Desktop's own lyrics while the lyrics pane is open. Core reads them
   // from the signed-in Spotify app and sends them as ordinary lyric lines, so they use
   // this design. LRCLIB stays the fallback when Spotify is closed, minimized or has none.
-  let spotifySent = false, spotify = false
+  // spotifyState: idle (pane closed), waiting (asked Spotify), on, off (use LRCLIB).
+  let spotifySent = false, fallback
   function wantSpotify() {
     const want = !lyrics.hidden && !panel.hidden
     if (want === spotifySent) return
     spotifySent = want
+    clearTimeout(fallback)
     send(want ? 'spotify-lyrics:on' : 'spotify-lyrics:off')
-    if (!want) spotify = false
+    spotifyState = want ? 'waiting' : 'idle'
+    // Use LRCLIB if Spotify does not answer.
+    if (want) fallback = setTimeout(() => window.spotifyLyrics(false), 2500)
   }
   window.spotifyLyrics = (on, why, closed) => {
+    clearTimeout(fallback)
     // Spotify is the main source: lyrics closed there close here too.
     if (closed) {
-      spotify = false
+      spotifyState = 'idle'
       if (!lyrics.hidden) expand.click()
       return
     }
-    if (on === spotify) return
-    spotify = on
+    const next = on ? 'on' : 'off'
+    if (next === spotifyState || spotifyState === 'idle') return
+    const was = spotifyState
+    spotifyState = next
     if (on) { requested = true; return }
     if (lyrics.hidden || !current) return
-    if (why) notify(why)
+    if (why && was === 'on') notify(why)
     requested = false
     loadLines()
   }
