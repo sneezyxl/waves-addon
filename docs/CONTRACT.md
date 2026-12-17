@@ -14,6 +14,7 @@ Each message is a single JSON object with a string `type` and an object `payload
 
 - Core assigns a string `trackId` for each track change. UI clears previous lyrics and timing on change and ignores stale IDs. Artwork is a URL string or null.
 - Times are nonnegative integer milliseconds. Lyric lines are ordered by start time. An empty array means no synced lyrics.
+- A lyric line may also carry optional karaoke timing. `endMs` is when the line's last sound ends (at least `startMs`). `parts` is an ordered array of `{"startMs":n,"text":"..."}` objects, one per word or syllable, whose `text` values joined together equal the line's `text` (spaces stay with the preceding part). Part times never decrease and lie between the line's `startMs` and `endMs`. `partsEstimated` is `true` when core spread the parts evenly across the line instead of reading real word or syllable timing. Example line: `{"startMs":12000,"endMs":13600,"text":"The tide rolls in","parts":[{"startMs":12000,"text":"The "},{"startMs":12400,"text":"tide "},{"startMs":12800,"text":"rolls "},{"startMs":13200,"text":"in"}],"partsEstimated":true}`. UI must keep working when these fields are missing and may ignore them.
 - DJ state is one of `idle`, `preparing`, `speaking` or `error`.
 
 ## Frontend → Backend commands
