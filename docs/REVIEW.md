@@ -7,3 +7,5 @@ For palette work check sRGB linearization before luminance, alpha compositing be
 For Windows check session identity, focus theft, stuck click-through state, negative coordinates, mixed DPI, stale timeline updates, thread affinity, event unsubscription and restoration of only Spotify audio on failure. Flag per-frame IPC, blocking calls on rendering threads and background timers while hidden.
 
 Treat lyrics and metadata as untrusted text. Do not recommend game injection or accessing game memory. Leave approval to human reviewers.
+
+Codex reviews are advisory. In a PR comment, use `@codex review` for a fresh review and point to this checklist for specific risks. Reviewers should verify color math with fixtures and inspect the rendered output even when Codex reports no findings.
