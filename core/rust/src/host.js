@@ -52,7 +52,9 @@
   placeholder.setAttribute('aria-hidden','true')
   placeholder.textContent = '♫'
   cover.after(placeholder)
-  let current = null, requested = false, active = false
+  // active: the person turned lyrics on and agreed to LRCLIB lookups. It survives songs,
+  // other panels, hides and reconnects. Only closing lyrics with its own button clears it.
+  let current = null, requested = false, active = false, automatic = false
   let anchor = null, timer
   function stopClock() { clearInterval(timer); anchor = null }
   function updateClock() {
@@ -83,9 +85,19 @@
   get('#liked').onclick = () => send('spotify:liked')
   get('#lists').onclick = () => send('spotify:library')
   function closeExtras(except) {
-    for (const [button,box] of [[save,library],[speaker,sound],[expand,lyrics]]) {
-      if (button !== except && !box.hidden) button.click()
-    }
+    automatic = true
+    try {
+      for (const [button,box] of [[save,library],[speaker,sound],[expand,lyrics]]) {
+        if (button !== except && !box.hidden) button.click()
+      }
+    } finally { automatic = false }
+  }
+  // Bring lyrics back once nothing else needs their space.
+  function restoreLyrics() {
+    if (!active || !current || !lyrics.hidden || !appearance.hidden || panel.hidden ||
+        !library.hidden || !sound.hidden) return
+    automatic = true
+    try { expand.click() } finally { automatic = false }
   }
   save.onclick = () => {
     if (library.hidden) closeExtras(save)
@@ -94,27 +106,56 @@
     if (!library.hidden) {
       query.value = [current?.title,current?.artist].filter(Boolean).join(' ').slice(0,120)
       query.select()
-    }
+    } else if (!automatic) restoreLyrics()
   }
-  settings.addEventListener('click', () => { if (!appearance.hidden) closeExtras() })
+  settings.addEventListener('click', () => {
+    if (!appearance.hidden) closeExtras()
+    else restoreLyrics()
+  })
+  // Spotify Desktop owns the volume. Read it when the panel opens and while it stays open,
+  // so changes made in Spotify show up here too.
+  let poll, lastLevel = 50
   speaker.onclick = () => {
     if (sound.hidden) closeExtras(speaker)
     sound.hidden = !sound.hidden
     speaker.setAttribute('aria-expanded',String(!sound.hidden))
-    if (!sound.hidden) level.focus()
+    clearInterval(poll)
+    if (!sound.hidden) {
+      level.focus()
+      send('volume?')
+      poll = setInterval(() => { if (!level.matches(':active')) send('volume?') }, 1500)
+    } else if (!automatic) restoreLyrics()
   }
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && appearance.hidden) closeExtras()
   })
-  level.ariaLabel = 'Spotify Windows mixer volume'
+  level.ariaLabel = 'Spotify volume'
   function paintVolume(n) {
     level.value = n
     level.nextElementSibling.value = n + '%'
     level.style.setProperty('--progress', n + '%')
+    get('#mute').textContent = n ? 'Mute' : 'Unmute'
+    get('#waves').setAttribute('d', !n ? 'M16 10l5 5m0-5-5 5' : 'M16 8q4 4 0 8M19 5q7 7 0 14')
+  }
+  function setLevel(n) {
+    if (n) lastLevel = n
+    paintVolume(n)
+    send('volume:' + n)
   }
   level.oninput = () => paintVolume(level.valueAsNumber)
-  level.onchange = () => send('volume:' + level.value)
-  get('#mute').onclick = () => send('mute')
+  level.onchange = () => setLevel(level.valueAsNumber)
+  // Spotify's slider has no separate mute, so mute means 0 and unmute restores the last level.
+  get('#mute').onclick = () => setLevel(level.valueAsNumber ? 0 : lastLevel)
+  window.setSpotifyVolume = n => {
+    if (n == null) {
+      speaker.title = 'Spotify volume not found. Open Spotify Desktop and try again.'
+      if (!sound.hidden) { notify('Spotify volume not found'); speaker.onclick() }
+      return
+    }
+    speaker.title = 'Spotify volume ' + n + '%'
+    if (n) lastLevel = n
+    if (!level.matches(':active')) paintVolume(n)
+  }
   shuffle.onclick = () => send('shuffle')
   repeat.onclick = () => send('repeat')
   window.setControls = state => {
@@ -125,15 +166,10 @@
     shuffle.setAttribute('aria-pressed',String(!!state.shuffle))
     repeat.setAttribute('aria-pressed',String(!!state.repeat))
     repeat.classList.toggle('one',state.repeat === 1)
-    const [n,muted] = state.volume || [0,false]
-    speaker.disabled = !state.volume
-    speaker.title = !state.volume ? 'Spotify mixer unavailable on default output' : 'Spotify volume ' + n + '%'
-    get('#mute').textContent = muted ? 'Unmute' : 'Mute'
-    get('#waves').setAttribute('d', muted || !n ? 'M16 10l5 5m0-5-5 5' : 'M16 8q4 4 0 8M19 5q7 7 0 14')
-    if (!level.matches(':active')) paintVolume(n)
-    if (!state.volume && !sound.hidden) speaker.onclick()
+    if (state.volume) window.setSpotifyVolume(state.volume[1] ? 0 : state.volume[0])
   }
   window.setControls({})
+  speaker.title = 'Spotify volume'
 
   function loadLines() {
     if (requested || !current || lyrics.hidden) return
@@ -141,7 +177,7 @@
       const permit = document.createElement('button')
       permit.id = 'fetchLyrics'
       permit.textContent = 'Load synced lyrics'
-      permit.onclick = () => { active = true; loadLines() }
+      permit.onclick = () => { active = true; send('lyrics:on'); loadLines() }
       lyrics.replaceChildren('While lyrics are open, send song title, artist, album and duration to LRCLIB.',permit)
       return
     }
@@ -173,12 +209,15 @@
   cover.addEventListener('error', () => get('#scene').onchange())
   expand.addEventListener('click', () => {
     if (!lyrics.hidden) { closeExtras(expand); loadLines() }
-    else active = false
+    else if (!automatic) { active = false; send('lyrics:off') }
     updateClock()
   })
+  // Called by the host after the page is rebuilt (hide and restore, reconnect).
+  window.resumeLyrics = () => { active = true; restoreLyrics() }
   window.deliver = event => {
     if (!event) {
       closeExtras()
+      clearInterval(poll)
       stopClock()
       current = null
       panel.hidden = true
@@ -201,7 +240,8 @@
     receive(event)
     if (changed) {
       get('#scene').onchange()
-      loadLines()
+      if (lyrics.hidden) restoreLyrics()
+      else loadLines()
     }
     if (event.type === 'timeline_tick') {
       anchor = {...p,at:performance.now()}

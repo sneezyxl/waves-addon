@@ -110,7 +110,7 @@ pub fn start(proxy:tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSender
                 Err(_)=>break,
             };
             if epoch!=n {slider=None; epoch=n;}
-            if initialized && slider.is_none() && target.is_none() {slider=find();}
+            if initialized && slider.is_none() {slider=find();}
             let value=slider.as_ref().and_then(|s|s.access(target));
             if value.is_none() {slider=None;}
             if proxy.send_event(crate::Action::Volume(n,value)).is_err(){break;}
