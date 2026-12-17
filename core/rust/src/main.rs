@@ -154,6 +154,17 @@ fn main() {
             Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => match msg.as_str() {
                 "close" => { *flow = ControlFlow::Exit; return; }
                 "drag" => { let _ = app.window.drag_window(); }
+                s if s.starts_with("height:") => {
+                    if let Ok(height) = s[7..].parse::<u32>() {
+                        let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
+                        let scale = app.window.scale_factor() * zoom;
+                        let size = app.window.inner_size();
+                        let target = (height.clamp(228, 540) as f64 * scale).ceil() as u32;
+                        if size.height != target {
+                            app.window.set_inner_size(tao::dpi::PhysicalSize::new(size.width, target));
+                        }
+                    }
+                }
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.window.set_visible(true);
@@ -161,7 +172,7 @@ fn main() {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
                         for v in fixtures().take(2) { app.media(Output::Event(v)); }
-                        app.script("if(document.querySelector('h1').textContent==='Tides' && document.querySelector('#play').title==='Pause') document.querySelector('#play').click()");
+                        app.script(include_str!("layout-smoke.js"));
                     }
                 }
                 _ => if let Some(c) = media::parse(&msg) {
@@ -196,7 +207,12 @@ fn main() {
                     mark("hidden");
                     deadline = Some(Instant::now()+Duration::from_secs(6));
                 }
-                1 => app.show(),
+                1 => {
+                    // Exercise fractional rounding on restore, even on 100% CI desktops.
+                    app.window.set_inner_size(LogicalSize::new(390. * 1.25, 228. * 1.25));
+                    app.show();
+                    app.view.as_ref().unwrap().zoom(1.25).unwrap();
+                }
                 _ => { *flow = ControlFlow::Exit; return; }
             }
             phase += 1;

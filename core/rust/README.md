@@ -2,7 +2,7 @@
 
 Extract the ZIP and open Waves.exe on Windows 10 (19041+) or 11 x64 with the Microsoft Edge WebView2 Runtime. The build is unsigned. Play a song in Spotify Desktop. Waves waits for one Spotify session with a title and timeline. No login to Waves, developer keys or game injection.
 
-Drag the header or waiting screen. Hover and click × to exit. The player is borderless and always on top. Shortcuts are global. Waves reports conflicts instead of overriding other apps.
+Drag the header or waiting screen. Open the gear menu and select Quit Waves, or press Alt+F4 when focused. The waiting screen has its own Quit Waves button. The player is borderless and always on top. Shortcuts are global. Waves reports conflicts instead of overriding other apps.
 
 | Hold Ctrl+Alt and press | Action |
 | --- | --- |

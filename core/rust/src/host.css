@@ -1,24 +1,42 @@
-body { background:#101215; overflow:hidden; user-select:none }
-main, #waiting { width:100%; height:100vh; border-radius:0 }
+/* Inline styles must use the same border box as the native client area. */
+*, *::before, *::after { box-sizing:border-box }
+html, body { margin:0; width:100%; height:100%; overflow:hidden }
+body { background:#101215; user-select:none }
+main, #waiting { width:100%; min-height:100%; margin:0; border-radius:0; padding:16px 18px }
+main[hidden], #waiting[hidden] { display:none }
+#player, header, .tools { min-width:0 }
+#player { display:flow-root }
 header, #waiting { cursor:move }
-header { min-height:88px; padding-right:16px }
+header { min-height:88px; gap:12px }
 img { -webkit-user-drag:none }
-button, input { -webkit-app-region:no-drag; app-region:no-drag }
-#closeWaves {
-  position:fixed; top:6px; right:7px; width:26px; height:26px; z-index:2;
-  font:18px/1 "Segoe UI",sans-serif; background:#101215bf; color:white;
-  opacity:0; transition:opacity .12s;
+#settings { width:34px; height:34px }
+#settings svg { width:20px }
+#player > input { margin-top:10px }
+nav { max-width:212px; margin-top:5px }
+#categories, #catalog, #save, .actions, #repeat, #shuffle, #library, #sound { display:none !important }
+
+/* Settings replaces playback in place. Let the native window follow taller themes. */
+main:has(#appearance:not([hidden])) :is(nav,footer,#player > input,header > img,header section) { display:none }
+main:has(#appearance:not([hidden])) header { min-height:32px }
+main:has(#appearance:not([hidden])) header::before { content:"Appearance"; font-size:17px; font-weight:600 }
+#settings[aria-expanded=true] { width:auto; padding:0 14px; border-radius:20px; font-weight:600 }
+#settings[aria-expanded=true] svg { display:none }
+#settings[aria-expanded=true]::after { content:"Done" }
+#themes { gap:5px }
+#themes button { padding:0 8px }
+#glass-options, #effects label { min-height:20px }
+#appearance { margin-top:14px }
+#quitWaiting, #quitPlayer {
+  font:600 13px "Segoe UI",sans-serif; width:auto; padding:0 12px;
+  height:30px; border-radius:15px; margin:12px auto 0;
+  background:color-mix(in srgb,currentColor 10%,transparent);
 }
-body:hover #closeWaves, #closeWaves:focus-visible { opacity:1 }
-#closeWaves:hover { background:#a52b35 }
+#quitWaiting:hover, #quitPlayer:hover { background:#a52b35; color:white }
+#waiting { color:#eff3ff; line-height:1.45 }
+#waiting strong { display:block; font-size:19px; margin-bottom:8px }
+#waiting p { font:13px/1.4 "Segoe UI",sans-serif; letter-spacing:normal; padding:10px 0 0 }
 #notice {
-  position:fixed; left:50%; bottom:12px; transform:translateX(-50%);
+  position:fixed; left:50%; bottom:12px; transform:translateX(-50%); z-index:4;
   background:#101215ef; color:white; padding:6px 12px; border-radius:14px;
   pointer-events:none; font-size:12px; white-space:nowrap;
 }
-#categories, #catalog, #save, .actions, #repeat, #shuffle, #library, #sound { display:none !important }
-nav { max-width:212px }
-main[hidden], #waiting[hidden] { display:none }
-#waiting { color:#eff3ff; padding:24px; line-height:1.5 }
-#waiting strong { display:block; font-size:19px; margin-bottom:8px }
-#notice { z-index:4 }

@@ -7,15 +7,15 @@ pub fn create(
     proxy: EventLoopProxy<Action>,
     generation: u64,
 ) -> wry::Result<WebView> {
-    let html = include_str!("../../../ui/index.html")
+    let html = include_str!("../../../ui/index.html").trim_start_matches('\u{feff}')
         .replace(r#"<link rel="stylesheet" href="player.css">"#, &format!(
             r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
             <style>{}
-{}</style>"#,include_str!("../../../ui/player.css"),include_str!("host.css")))
+{}</style>"#,include_str!("../../../ui/player.css").trim_start_matches('\u{feff}'),include_str!("host.css")))
         .replace("<main>", r#"<div id="waiting" role="status"><strong>Ready for Spotify</strong>
             Play a song in Spotify Desktop with a timeline. Keep only one Spotify session open.
-            <p>Ctrl+Alt+H hides or restores Waves. Ctrl+Alt+W toggles click-through.</p></div>
-            <button id="closeWaves" title="Close Waves" aria-label="Close Waves">×</button>
+            <p>Ctrl+Alt+H hides or restores Waves. Ctrl+Alt+W toggles click-through.</p>
+            <button id="quitWaiting" type="button">Quit Waves</button></div>
             <div id="notice" role="status" hidden></div><main hidden>"#)
         .replace(r#"<script src="player.js"></script>"#, &format!("<script>{}</script>",include_str!("../../../ui/player.js")))
         .replace(r#"<script src="preview.js"></script>"#, &format!("<script>{}</script>",include_str!("host.js")));
