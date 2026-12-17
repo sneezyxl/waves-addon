@@ -18,11 +18,11 @@ Build a lightweight, native-feeling, anti-cheat-safe desktop overlay for World o
 - **AI DJ & Audio Ducking (Phase 3):** Trigger LLM + TTS commentary on track changes or global hotkey. Use Windows Core Audio (`IAudioSessionManager2`) to duck **only** Spotify's process volume while speaking, then restore smoothly.
 - **Anti-Cheat Safe Windowing:** Borderless topmost transparent window using Win32 flags (`WS_EX_TRANSPARENT`, `WS_EX_LAYERED`, `WS_EX_NOACTIVATE`) toggled via global hotkey/modifier key. Zero DirectX/Vulkan DLL injection.
 
-## 4. Recommended Tech Stack
-- **Core Backend (`core/`):** C# (.NET 8) OR Rust (`windows-rs`)
-- **Overlay UI (`ui/`):** Transparent WebView2 (SolidJS/React) OR WPF/WinUI 3
-- **Lyrics Source:** LRCLIB REST API (free, no key required)
-- **Audio Ducking:** Windows Core Audio (WASAPI / `IAudioSessionManager2`)
+## 4. Technology choices
+- **Core Backend (`core/`):** Rust (`windows-rs`, Tao and Wry)
+- **Overlay UI (`ui/`):** HTML, CSS and JavaScript embedded in WebView2
+- **Planned lyrics source:** LRCLIB REST API (free, no key required)
+- **Planned audio ducking:** Windows Core Audio (WASAPI / `IAudioSessionManager2`)
 
 ## 5. Ownership & Zero-Overlap Collaboration Model
 - **`core/` — Backend Owner:** You (SMTC listener, LRCLIB client, WASAPI ducking, Win32 click-through windowing, IPC host)

@@ -11,7 +11,7 @@ Waves is a Windows desktop companion. The first supported scenario is Spotify wi
 | Composition and palette | ui/ | Own artwork sampling, accessible color pairs, animation and presentation preferences. |
 | IPC | Shared | The existing contract is authoritative. Keep framework objects and raw OS handles out of messages. |
 
-Start by evaluating C# on a supported .NET LTS runtime and a transparent WebView2 surface with SolidJS and TypeScript. Compare a native renderer if focus, memory or frame time misses the targets. Keep the renderer behind the same message boundary.
+The Windows host uses Rust with Tao for the native window, Wry for WebView2 and windows-rs for Windows media sessions. The executable embeds the HTML, CSS and JavaScript from ui/ at build time. The host adapts the window height to the active menu and releases the renderer when hidden. Keep any future renderer behind the same message boundary.
 
 ## Playback and recovery
 
