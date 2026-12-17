@@ -27,6 +27,7 @@ Click a name to open it.
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [lyrics.rs](rust/src/lyrics.rs) | LRCLIB lyrics fallback |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [search.rs](rust/src/search.rs) | Search and play inside Spotify |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [dock.rs](rust/src/dock.rs) | Docking to corners and edges, and the outline that hugs them |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [spots.rs](rust/src/spots.rs) | A learned spot for each app, with a song count as its confidence |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [native.rs](rust/src/native.rs) | Window shape, glass, title bar, shortcuts, spotify: links |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [size.rs](rust/src/size.rs) | Window size and resizing |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [host.js](rust/src/host.js) | Core's script inside the page |
@@ -160,6 +161,7 @@ The project's targets in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#measurem
 - **Smooth volume that drives Spotify's real slider, smooth mute:** [PR 30](https://github.com/sneezyxl/waves-addon/pull/30), [PR 32](https://github.com/sneezyxl/waves-addon/pull/32). See [audio.rs](rust/src/audio.rs).
 - **Glass blur and rounded corners:** [PR 31](https://github.com/sneezyxl/waves-addon/pull/31), [PR 35](https://github.com/sneezyxl/waves-addon/pull/35), [PR 37](https://github.com/sneezyxl/waves-addon/pull/37). See `backdrop` and `round` in [native.rs](rust/src/native.rs).
 - **Dock and hug:** near a corner, edge or edge middle, Waves previews the docked outline, then glides into the slot when let go (Alt skips it). See [dock.rs](rust/src/dock.rs).
+- **A spot for each app:** [spots.rs](rust/src/spots.rs) remembers where Waves sits while each app is in front, how wide it is and whether lyrics are open, and counts songs that play there without a move. Apps are filed under a fingerprint of the exe name (`spots::key`) in `%APPDATA%\Waves\spots.json`. After 24 songs (about two albums) the spot is trusted, and Waves restores that width and lyrics state and glides there whenever that app comes to the front. `watch_front` in [native.rs](rust/src/native.rs) reads the front app every 1.5 s with limited process access.
 - **Morph polish:** a short press-and-release pulse when Waves lands in a dock (`dockLanded` in host.js) and the banner's title and artist run as a looping news ticker.
 - **Fluid layouts:** host.js sets `html[data-layout]` from the window width (compact under 360px, card, wide from 520px, banner from 720px) and [host.css](rust/src/host.css) reshapes the player. The banner is a one-line ticker strip the window shrinks to; width can now stretch up to the screen.
 - **Resize by dragging the edges:** [PR 34](https://github.com/sneezyxl/waves-addon/pull/34). See [size.rs](rust/src/size.rs).
