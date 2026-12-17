@@ -154,6 +154,16 @@ fn main() {
             Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => match msg.as_str() {
                 "close" => { *flow = ControlFlow::Exit; return; }
                 "drag" => { let _ = app.window.drag_window(); }
+                s if s.starts_with("height:") => {
+                    if let Ok(height) = s[7..].parse::<u32>() {
+                        let scale = app.window.scale_factor();
+                        let size = app.window.inner_size();
+                        let target = (height.clamp(228, 540) as f64 * scale).ceil() as u32;
+                        if size.height != target {
+                            app.window.set_inner_size(tao::dpi::PhysicalSize::new(size.width, target));
+                        }
+                    }
+                }
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.window.set_visible(true);
@@ -161,7 +171,7 @@ fn main() {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
                         for v in fixtures().take(2) { app.media(Output::Event(v)); }
-                        app.script("if(document.querySelector('h1').textContent==='Tides' && document.querySelector('#play').title==='Pause') document.querySelector('#play').click()");
+                        app.script(include_str!("layout-smoke.js"));
                     }
                 }
                 _ => if let Some(c) = media::parse(&msg) {
