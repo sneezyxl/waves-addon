@@ -210,30 +210,41 @@ fn lyrics_button(spotify: &Spotify) -> Option<IUIAutomationTogglePattern> {
     }
 }
 
-// Open Spotify's lyrics page if it is closed. Spotify takes focus for a moment, and the
-// focus guard hands it back.
-fn open_lyrics(spotify: &Spotify, proxy: &Proxy) -> bool {
-    let Some(toggle) = lyrics_button(spotify) else { return false };
+// Spotify's lyrics page belongs to the person. Waves opens it once when its own lyrics
+// pane opens and never again until the pane is reopened, so closing lyrics in Spotify
+// sticks and Waves falls back to LRCLIB. Spotify takes focus for a moment when the page
+// opens, and the focus guard hands it back.
+#[derive(PartialEq)]
+enum LyricsPage { Open, Closed, Missing }
+
+fn open_lyrics(spotify: &Spotify, proxy: &Proxy, may_open: &mut bool) -> LyricsPage {
+    let Some(toggle) = lyrics_button(spotify) else { return LyricsPage::Missing };
     let on = unsafe { toggle.CurrentToggleState() }.map(|s| s == ToggleState_On).unwrap_or(false);
-    if on { return true; }
+    if on { *may_open = false; return LyricsPage::Open; }
+    if !*may_open { return LyricsPage::Closed; }
+    *may_open = false;
     let guard = Focus::new(spotify.pid, proxy);
     let ok = unsafe { toggle.Toggle() }.is_ok();
     guard.settle(Duration::from_millis(300));
-    ok
+    if ok { LyricsPage::Open } else { LyricsPage::Missing }
 }
 
 const POLL: Duration = Duration::from_millis(250);
 // Spotify may navigate away or change songs. Look for the lyrics again this often.
 const RESCAN: Duration = Duration::from_secs(2);
 
-fn step(reader: &mut Option<Reader>, client: &IUIAutomation, scanned: &mut Instant, proxy: &Proxy) -> State {
+fn step(reader: &mut Option<Reader>, client: &IUIAutomation, scanned: &mut Instant, may_open: &mut bool, proxy: &Proxy) -> State {
     if reader.as_ref().is_some_and(|r| !r.spotify.alive()) { *reader = None; }
     if reader.is_none() { *reader = Spotify::find(client).and_then(Reader::new); }
     let Some(r) = reader.as_mut() else { return State::Off("Open Spotify Desktop for its lyrics.") };
     if unsafe { IsIconic(r.spotify.hwnd.0) } != 0 { return State::Off("Spotify is minimized. Showing LRCLIB lyrics.") }
     if r.content.is_none() || scanned.elapsed() >= RESCAN {
         *scanned = Instant::now();
-        if !open_lyrics(&r.spotify, proxy) { return State::Off("Spotify's lyrics are not available right now.") }
+        match open_lyrics(&r.spotify, proxy, may_open) {
+            LyricsPage::Open => {}
+            LyricsPage::Closed => { r.content = None; return State::Off("Lyrics are closed in Spotify. Showing LRCLIB lyrics.") }
+            LyricsPage::Missing => { r.content = None; return State::Off("Spotify's lyrics are not available right now.") }
+        }
         if !r.scan() { return State::Off("Spotify has no lyrics for this song.") }
     }
     match r.read() {
@@ -253,7 +264,7 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
     let Some(client): Option<IUIAutomation> = ready.then(|| unsafe {
         CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
     }).flatten() else { return };
-    let (mut reader, mut scanned) = (None, Instant::now());
+    let (mut reader, mut scanned, mut may_open) = (None, Instant::now(), false);
     let mut want = false;
     let mut last: Option<Result<Page, &'static str>> = None;
     loop {
@@ -266,11 +277,12 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
                 last = None;
                 if !want { continue; }
                 scanned = Instant::now() - RESCAN;
+                may_open = true;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let now = match step(&mut reader, &client, &mut scanned, &proxy) {
+        let now = match step(&mut reader, &client, &mut scanned, &mut may_open, &proxy) {
             State::Lines(p) => Ok(p),
             State::Off(why) => Err(why),
         };
