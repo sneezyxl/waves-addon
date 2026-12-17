@@ -1,9 +1,10 @@
-// A spot for each app: where the person keeps Waves while that app is in front, and how many
-// songs have played there without Waves being moved. After about two albums in the same spot
-// Waves is confident and goes there by itself whenever that app comes to the front.
+// A spot for each app: where the person keeps Waves while that app is in front, how wide, with
+// lyrics open or not, and how many songs have played there without Waves being moved. After
+// about two albums in the same spot Waves is confident and goes back to all of that by itself
+// whenever that app comes to the front.
 //
-// Only the app's exe name (like "wow.exe") is kept, in %APPDATA%\Waves\spots.json, never
-// window titles or anything else. It never leaves the PC.
+// Apps are filed under a fingerprint of their exe name (see `key`), never the name itself or
+// window titles, in %APPDATA%\Waves\spots.json. It never leaves the PC.
 use crate::dock::{Anchor, Axis};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -12,10 +13,18 @@ pub const CONFIDENT: u32 = 24;
 // Keep the file small: forget the least used apps beyond this many.
 const MAX_APPS: usize = 64;
 
+/// How Waves looks in a spot: its width in CSS px and whether lyrics are open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub width: f64,
+    pub lyrics: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub anchor: Anchor,
     pub songs: u32,
+    pub look: Look,
 }
 
 impl Spot {
@@ -46,21 +55,26 @@ impl Spots {
     }
 
     /// The person put Waves somewhere with `app` in front. A new place starts counting again.
-    pub fn moved(&mut self, app: &str, anchor: Anchor) {
-        let spot = self.apps.entry(app.to_owned()).or_insert(Spot { anchor, songs: 0 });
+    pub fn moved(&mut self, app: &str, anchor: Anchor, look: Look) {
+        let spot = self.apps.entry(app.to_owned()).or_insert(Spot { anchor, songs: 0, look });
         if spot.anchor != anchor {
-            *spot = Spot { anchor, songs: 0 };
+            spot.anchor = anchor;
+            spot.songs = 0;
         }
+        spot.look = look;
         self.save();
     }
 
-    /// A new song started with `app` in front and Waves at `anchor`. Returns true when this
-    /// song made the spot confident.
-    pub fn played(&mut self, app: &str, anchor: Anchor) -> bool {
-        let spot = self.apps.entry(app.to_owned()).or_insert(Spot { anchor, songs: 0 });
+    /// A new song started with `app` in front and Waves at `anchor`, looking like `look`.
+    /// Width and lyrics follow the latest song; only a new place starts the count over.
+    /// Returns true when this song made the spot confident.
+    pub fn played(&mut self, app: &str, anchor: Anchor, look: Look) -> bool {
+        let spot = self.apps.entry(app.to_owned()).or_insert(Spot { anchor, songs: 0, look });
         if spot.anchor != anchor {
-            *spot = Spot { anchor, songs: 0 };
+            spot.anchor = anchor;
+            spot.songs = 0;
         }
+        spot.look = look;
         spot.songs = spot.songs.saturating_add(1);
         let now = spot.songs == CONFIDENT;
         self.trim();
@@ -89,10 +103,21 @@ impl Spots {
     }
 }
 
-/// The name to file an app under: its exe name in lower case, without the folder.
+/// The app's exe name in lower case, without the folder, like "wow.exe".
 pub fn app_name(image_path: &str) -> Option<String> {
     let name = image_path.rsplit(['\\', '/']).next()?.trim().to_lowercase();
     (!name.is_empty() && name.len() <= 128).then_some(name)
+}
+
+/// What an app is filed under: a fingerprint of its exe name (64-bit FNV-1a), so the file
+/// doesn't list which apps the person uses. It is a scramble, not encryption.
+pub fn key(app: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in app.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
 }
 
 fn path() -> Option<PathBuf> {
@@ -128,6 +153,8 @@ fn to_json(apps: &BTreeMap<String, Spot>) -> String {
                 "h": axis_json(a.h),
                 "v": axis_json(a.v),
                 "songs": s.songs,
+                "width": s.look.width.round(),
+                "lyrics": s.look.lyrics,
             });
             (app.clone(), v)
         })
@@ -145,7 +172,9 @@ fn parse(text: &str) -> BTreeMap<String, Spot> {
             let coord = |i: usize| m[i].as_i64().and_then(|n| i32::try_from(n).ok());
             let anchor = Anchor { monitor: (coord(0)?, coord(1)?), h: axis_parse(&v["h"])?, v: axis_parse(&v["v"])? };
             let songs = v["songs"].as_u64().map_or(0, |n| n.min(u32::MAX as u64) as u32);
-            Some((app, Spot { anchor, songs }))
+            let width = v["width"].as_f64().filter(|w| w.is_finite() && *w > 0.).unwrap_or(390.);
+            let look = Look { width, lyrics: v["lyrics"].as_bool().unwrap_or(false) };
+            Some((app, Spot { anchor, songs, look }))
         })
         .take(MAX_APPS)
         .collect()
@@ -157,34 +186,37 @@ mod tests {
 
     const BR: Anchor = Anchor { monitor: (0, 0), h: Axis::End, v: Axis::End };
     const TL: Anchor = Anchor { monitor: (0, 0), h: Axis::Start, v: Axis::Start };
+    const CARD: Look = Look { width: 390., lyrics: false };
+    const WIDE: Look = Look { width: 900., lyrics: true };
 
     #[test]
     fn two_albums_in_one_spot_make_it_stick() {
         let mut s = Spots::default();
-        s.moved("wow.exe", BR);
+        s.moved("wow.exe", BR, CARD);
         for _ in 1..CONFIDENT {
-            assert!(!s.played("wow.exe", BR));
+            assert!(!s.played("wow.exe", BR, CARD));
         }
         assert!(!s.get("wow.exe").unwrap().confident());
-        assert!(s.played("wow.exe", BR));
+        assert!(s.played("wow.exe", BR, CARD));
         assert!(s.get("wow.exe").unwrap().confident());
         // Only reported once.
-        assert!(!s.played("wow.exe", BR));
+        assert!(!s.played("wow.exe", BR, CARD));
     }
 
     #[test]
     fn moving_starts_the_count_again() {
         let mut s = Spots::default();
         for _ in 0..30 {
-            s.played("chrome.exe", BR);
+            s.played("chrome.exe", BR, CARD);
         }
-        s.moved("chrome.exe", BR);
-        assert_eq!(s.get("chrome.exe").unwrap().songs, 30);
-        s.moved("chrome.exe", TL);
-        assert_eq!(s.get("chrome.exe").unwrap(), &Spot { anchor: TL, songs: 0 });
+        s.moved("chrome.exe", BR, WIDE);
+        // Same place, new look: the count stays and the look updates.
+        assert_eq!((s.get("chrome.exe").unwrap().songs, s.get("chrome.exe").unwrap().look), (30, WIDE));
+        s.moved("chrome.exe", TL, CARD);
+        assert_eq!(s.get("chrome.exe").unwrap(), &Spot { anchor: TL, songs: 0, look: CARD });
         // A song while Waves sits somewhere else also starts over there.
-        s.played("chrome.exe", BR);
-        assert_eq!(s.get("chrome.exe").unwrap(), &Spot { anchor: BR, songs: 1 });
+        s.played("chrome.exe", BR, CARD);
+        assert_eq!(s.get("chrome.exe").unwrap(), &Spot { anchor: BR, songs: 1, look: CARD });
     }
 
     #[test]
@@ -192,10 +224,14 @@ mod tests {
         assert_eq!(app_name(r"C:\Games\World of Warcraft\Wow.exe").as_deref(), Some("wow.exe"));
         assert_eq!(app_name(""), None);
         let mut s = Spots::default();
-        s.moved("wow.exe", BR);
-        s.played("wow.exe", BR);
+        s.moved("wow.exe", BR, CARD);
+        s.played("wow.exe", BR, CARD);
         let back = parse(&to_json(&s.apps));
-        assert_eq!(back.get("wow.exe"), Some(&Spot { anchor: BR, songs: 1 }));
+        assert_eq!(back.get("wow.exe"), Some(&Spot { anchor: BR, songs: 1, look: CARD }));
+        assert_eq!(key("wow.exe"), key("wow.exe"));
+        assert_ne!(key("wow.exe"), key("chrome.exe"));
+        assert_eq!(key("wow.exe").len(), 16);
+        assert!(!key("wow.exe").contains("wow"));
         assert!(parse("[1,2]").is_empty());
     }
 }

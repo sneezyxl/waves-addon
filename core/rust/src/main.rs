@@ -145,10 +145,16 @@ impl Host {
         self.place();
     }
 
-    // The person docked or moved Waves: that is now the spot for the app in front.
+    // Width in CSS px and whether lyrics are open: what each app's spot remembers besides place.
+    fn look(&self) -> spots::Look {
+        let width = self.window.inner_size().to_logical::<f64>(self.window.scale_factor()).width;
+        spots::Look { width, lyrics: self.lyrics_on }
+    }
+
+    // The person docked, moved or resized Waves: that is now the spot for the app in front.
     fn moved(&mut self) {
         if let (Some(front), Some(anchor)) = (&self.front, self.dock.anchor) {
-            self.spots.moved(front, anchor);
+            self.spots.moved(&spots::key(front), anchor, self.look());
         }
     }
 
@@ -157,7 +163,7 @@ impl Host {
         if id.is_empty() || id == self.song { return; }
         self.song = id.to_owned();
         let (Some(front), Some(anchor)) = (self.front.clone(), self.dock.anchor) else { return };
-        if self.spots.played(&front, anchor) {
+        if self.spots.played(&spots::key(&front), anchor, self.look()) {
             let name = front.trim_end_matches(".exe");
             self.script(&format!("notify({})", serde_json::json!(format!("Waves will keep this spot for {name}"))));
         }
@@ -166,8 +172,19 @@ impl Host {
     // Another app came to the front: go to its spot once that spot is trusted.
     fn front(&mut self, app: Option<String>) {
         self.front = app;
-        let Some(spot) = self.front.as_deref().and_then(|a| self.spots.get(a)).copied() else { return };
-        if !spot.confident() || self.dock.anchor == Some(spot.anchor) || self.dock.moving || !self.ready || self.hidden { return; }
+        let Some(spot) = self.front.as_deref().and_then(|a| self.spots.get(&spots::key(a))).copied() else { return };
+        if !spot.confident() || self.dock.moving || !self.ready || self.hidden { return; }
+        // Size and lyrics first, so the glide lands with the right shape.
+        let look = self.look();
+        if (look.width - spot.look.width).abs() >= 1. {
+            let scale = self.window.scale_factor();
+            let width = (spot.look.width.clamp(size::MIN_WIDTH, size::MAX_WIDTH) * scale).round() as u32;
+            self.window.set_inner_size(tao::dpi::PhysicalSize::new(width, self.window.inner_size().height));
+        }
+        if look.lyrics != spot.look.lyrics {
+            self.script(&format!("window.setLyrics?.({})", spot.look.lyrics));
+        }
+        if self.dock.anchor == Some(spot.anchor) { return; }
         let (Some(work), Some(now)) = (native::work_area_at(spot.anchor.monitor), native::window_rect(&self.window)) else { return };
         let to = spot.anchor.place(now.width(), now.height(), work);
         self.dock.moving = true;

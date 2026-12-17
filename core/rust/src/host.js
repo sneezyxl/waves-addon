@@ -544,6 +544,11 @@
     root.style.setProperty('--waves-origin', x + ' ' + y)
     ;['tl', 'tr', 'br', 'bl'].forEach((c, i) => root.style.setProperty('--waves-r-' + c, radii[i] + 'px'))
   }
+  // Core restores lyrics open or closed as part of an app's remembered spot.
+  window.setLyrics = on => {
+    if (lyrics.hidden === on && appearance.hidden && !panel.hidden) expand.click()
+  }
+
   // Waves has slid into its dock slot: a short press-and-release, like a piece clicking in.
   window.dockLanded = () => {
     for (const card of [panel, waiting]) {
