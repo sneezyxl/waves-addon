@@ -1,0 +1,32 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waves · Player preview</title>
+<link rel="stylesheet" href="player.css">
+<main>
+  <header>
+    <img alt="" width="88" height="88">
+    <section>
+      <h1></h1>
+      <div id="artist"></div>
+      <div id="album"></div>
+    </section>
+    <button id="expand" aria-controls="lyrics" aria-expanded="false" title="Show lyrics" aria-label="Show lyrics">
+      <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
+    </button>
+  </header>
+  <div id="lyrics" hidden tabindex="0" role="region" aria-label="Synced lyrics"></div>
+  <input type="range" min="0" value="0" step="1" aria-label="Seek">
+  <footer><span></span><span></span></footer>
+  <nav aria-label="Playback">
+    <button id="shuffle" aria-label="Shuffle" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2q3 0 5-3m4-6q2-3 5-3h2m-3-3 3 3-3 3"/></svg></button>
+    <button id="prev" aria-label="Previous track"><svg viewBox="0 0 24 24" class="solid"><path d="M4 4h3v16H4zM20 4 7 12l13 8z"/></svg></button>
+    <button id="play" aria-label="Play"><svg viewBox="0 0 24 24" class="solid"><path/></svg></button>
+    <button id="next" aria-label="Next track"><svg viewBox="0 0 24 24" class="solid"><path d="M17 4h3v16h-3zM4 4l13 8-13 8z"/></svg></button>
+    <button id="repeat" aria-label="Repeat" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 11V9q0-4 4-4h13l-3-3m3 3-3 3M21 13v2q0 4-4 4H4l3 3m-3-3 3-3"/></svg></button>
+  </nav>
+</main>
+<script src="player.js"></script>
+<script src="preview.js"></script>
+</html>
