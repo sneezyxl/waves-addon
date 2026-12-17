@@ -3,6 +3,12 @@
 Open index.html in Edge. Press play to simulate playback and use the microphone
 to expand or collapse synced lyrics. Skip twice to try a track without lyrics.
 The preview uses original generated covers and sample text. It produces no audio.
+Open the gear in Now Playing to choose Album art (default), Light, Dark,
+System or Glass. System follows the device color preference. Glass blurs
+the cover behind the player. Higher density darkens the tint without fading
+the controls. The native window remains opaque. Preferences persist when
+local storage is available and otherwise last for the current session.
+
 Browse All, Music, Podcasts or Audiobooks without stopping playback. Choose
 Now Playing to return or select a tile to play that sample. Browsing uses
 local fixtures because the IPC contract does not expose a Spotify catalog.

@@ -15,18 +15,73 @@ function makePlayer(send) {
   const seek = get('input'), play = get('#play'), expand = get('#expand')
   let trackId, lines = [], current = -2, dragging = false
 
-  function paint(rgb) {
-    const {paper, ink} = theme(rgb)
+  const settings = get('#settings'), appearance = get('#appearance')
+  const modes = [...get('#themes').children]
+  const density = get('#density'), frost = get('#frost')
+  const systemDark = matchMedia('(prefers-color-scheme: dark)')
+  const key = 'waves.appearance.v1'
+  let mode = 'album', palette = theme([50,80,102])
+  try {
+    const prefs = JSON.parse(localStorage.getItem(key))
+    if (modes.some(button => button.value === prefs?.mode)) mode = prefs.mode
+    if (Number.isFinite(prefs?.density)) density.value = prefs.density
+  } catch { /* Embedded pages may have no persistent storage. */ }
+
+  function applyAppearance() {
+    const effective = mode === 'system' ? (systemDark.matches ? 'dark' : 'light') : mode
+    const {paper, ink} = effective === 'album' ? palette : effective === 'light'
+      ? {paper:'#f6f7fa',ink:'#151820'} : {paper:'#14171e',ink:'#f8f9fc'}
+    panel.dataset.theme = effective
     panel.style.setProperty('--paper', paper)
     panel.style.setProperty('--ink', ink)
+    for (const button of modes) button.setAttribute('aria-pressed',String(button.value === mode))
+    get('#glass-options').hidden = mode !== 'glass'
+    frost.hidden = mode !== 'glass' || cover.hidden
+    if (!frost.hidden && frost.src !== cover.src) frost.src = cover.src
+    const percent = density.value + '%'
+    get('#glass-options output').value = percent
+    density.style.setProperty('--progress',percent)
+    density.setAttribute('aria-valuetext',percent)
+    // Keep a minimum tint so white text stays legible over bright covers.
+    panel.style.setProperty('--tint',String(.62 + density.valueAsNumber * .0035))
+  }
+  function saveAppearance() {
+    applyAppearance()
+    try {
+      localStorage.setItem(key,JSON.stringify({mode,density:density.valueAsNumber}))
+    } catch { /* Retain the current session's selection. */ }
+  }
+  settings.onclick = () => {
+    appearance.hidden = !appearance.hidden
+    settings.setAttribute('aria-expanded',String(!appearance.hidden))
+    if (!appearance.hidden) get('#themes [aria-pressed=true]').focus()
+  }
+  appearance.onkeydown = event => {
+    if (event.key === 'Escape') {
+      settings.click()
+      settings.focus()
+    }
+  }
+  for (const button of modes) button.onclick = () => {
+    mode = button.value
+    saveAppearance()
+  }
+  density.oninput = saveAppearance
+  systemDark.addEventListener('change',applyAppearance)
+  applyAppearance()
+
+  function paint(rgb) {
+    palette = theme(rgb)
+    applyAppearance()
   }
 
   function artwork(url) {
+    cover.hidden = true
     paint([50,80,102])
-    cover.hidden = !url
     if (!url) return cover.removeAttribute('src')
     cover.onerror = () => { cover.hidden = true }
     cover.onload = () => {
+      cover.hidden = false
       const canvas = document.createElement('canvas')
       canvas.width = canvas.height = 1
       const ctx = canvas.getContext('2d')
@@ -35,6 +90,7 @@ function makePlayer(send) {
         paint(Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3)))
       } catch {
         // Remote art may be displayable but block pixel sampling.
+        applyAppearance()
       }
     }
     cover.src = url
