@@ -28,12 +28,17 @@
   // base height and tell core whether there is a pane that can grow.
   const lyricsPane = document.querySelector('#lyrics')
   let lastLayout = '', extra = 0
+  // The player's shape follows the window width (see host.css). A banner is one line tall.
+  const shapeFor = width => width >= 720 ? 'banner' : width >= 520 ? 'wide' : width < 360 ? 'compact' : 'card'
   const measure = () => {
+    const shape = shapeFor(innerWidth)
+    if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
+    const banner = shape === 'banner' && !panel.hidden
     const card = panel.hidden ? waiting : panel
     const content = panel.hidden ? document.querySelector('#quitWaiting') : document.querySelector('#player')
-    const grow = !panel.hidden && !lyricsPane.hidden && appearance.hidden
+    const grow = !banner && !panel.hidden && !lyricsPane.hidden && appearance.hidden
     const bottom = content.getBoundingClientRect().bottom - card.getBoundingClientRect().top
-    const height = Math.max(228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
+    const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
     fitLyrics(grow, height)
     const layout = height + ':' + (grow ? 1 : 0)
     if (layout !== lastLayout) {
@@ -506,5 +511,12 @@
   }
   new MutationObserver(syncBackdrop).observe(panel, {attributes:true, attributeFilter:['data-theme']})
   syncBackdrop()
+  // Core says where Waves is docked ('corner', 'edge' or 'float') and the corner radii that
+  // hug it, clockwise from top-left. The outline animates to them; see host.css.
+  window.setDock = (kind, radii) => {
+    const root = document.documentElement
+    root.dataset.dock = kind
+    ;['tl', 'tr', 'br', 'bl'].forEach((c, i) => root.style.setProperty('--waves-r-' + c, radii[i] + 'px'))
+  }
   send('ready')
 })()

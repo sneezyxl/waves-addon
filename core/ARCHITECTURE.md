@@ -26,6 +26,7 @@ Click a name to open it.
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [spotify_lyrics.rs](rust/src/spotify_lyrics.rs) | Reads Spotify's own lyrics page |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [lyrics.rs](rust/src/lyrics.rs) | LRCLIB lyrics fallback |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [search.rs](rust/src/search.rs) | Search and play inside Spotify |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [dock.rs](rust/src/dock.rs) | Docking to corners and edges, and the outline that hugs them |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [native.rs](rust/src/native.rs) | Window shape, glass, title bar, shortcuts, spotify: links |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [size.rs](rust/src/size.rs) | Window size and resizing |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [host.js](rust/src/host.js) | Core's script inside the page |
@@ -105,8 +106,9 @@ The page side (asking permission, switching sources, showing the reason) is `wan
 - The search panel in the page is in [host.js](rust/src/host.js) (`find:`, `play:`, `window.searchResults`).
 
 ### Window, glass and resizing
-- **[native.rs](rust/src/native.rs)** holds the Windows-only pieces: single instance, rounded window region (8px, matched in [host.css](rust/src/host.css)), hiding the classic title bar, the glass blur behind the window (`backdrop`), global shortcuts (`hotkeys`) and `spotify:` links.
+- **[native.rs](rust/src/native.rs)** holds the Windows-only pieces: single instance, the window region (`shape`, per-corner radii matched in [host.css](rust/src/host.css)), snapping while dragging (`watch_placement`), hiding the classic title bar, the glass blur behind the window (`backdrop`), global shortcuts (`hotkeys`) and `spotify:` links.
 - **[size.rs](rust/src/size.rs)** decides the window size. Height follows the page content (`height:` messages from host.js); width and extra lyrics height are the person's choice by dragging an edge, saved to `%APPDATA%\Waves\window.json`.
+- **[dock.rs](rust/src/dock.rs)** keeps where Waves is docked as an anchor (corner, edge, edge middle or a spot along the free room) in `%APPDATA%\Waves\dock.json`, so it stays put when its height, the DPI, the resolution or the taskbar changes. It also picks the corner radii: square against the screen, 28px open corner in a corner, 16px on an edge, 8px floating or with glass. host.js `setDock` animates the page outline to match.
 
 ### host.js and host.css: core's layer inside the page
 - **[host.js](rust/src/host.js)** replaces `ui/preview.js` in the real app. It measures the page and asks for a window size, starts drags and edge resizes, runs the search panel, volume slider, lyrics source switching, title scrolling, glass toggle and the Quit button, and defines the functions Rust calls (`deliver`, `notify`, `setControls`, `setSpotifyVolume`, `searchResults`, `spotifyLyrics`, `lyricError`, `resumeLyrics`, `refocusSearch`).
@@ -157,6 +159,8 @@ The project's targets in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#measurem
 - **Spotify's own lyrics in the Waves design, with line timing from the highlight:** [PR 29](https://github.com/sneezyxl/waves-addon/pull/29). See [spotify_lyrics.rs](rust/src/spotify_lyrics.rs).
 - **Smooth volume that drives Spotify's real slider, smooth mute:** [PR 30](https://github.com/sneezyxl/waves-addon/pull/30), [PR 32](https://github.com/sneezyxl/waves-addon/pull/32). See [audio.rs](rust/src/audio.rs).
 - **Glass blur and rounded corners:** [PR 31](https://github.com/sneezyxl/waves-addon/pull/31), [PR 35](https://github.com/sneezyxl/waves-addon/pull/35), [PR 37](https://github.com/sneezyxl/waves-addon/pull/37). See `backdrop` and `round` in [native.rs](rust/src/native.rs).
+- **Dock and hug:** near a corner, edge or edge middle, Waves previews the docked outline, then glides into the slot when let go (Alt skips it). See [dock.rs](rust/src/dock.rs).
+- **Fluid layouts:** host.js sets `html[data-layout]` from the window width (compact under 360px, card, wide from 520px, banner from 720px) and [host.css](rust/src/host.css) reshapes the player. The banner is a one-line ticker strip the window shrinks to; width can now stretch up to the screen.
 - **Resize by dragging the edges:** [PR 34](https://github.com/sneezyxl/waves-addon/pull/34). See [size.rs](rust/src/size.rs).
 - **Long titles scroll instead of being cut off:** [PR 39](https://github.com/sneezyxl/waves-addon/pull/39). See `fitTitles` in [host.js](rust/src/host.js).
 - **Version info and a Windows manifest in Waves.exe**, to look less suspicious to antivirus: [PR 42](https://github.com/sneezyxl/waves-addon/pull/42). See [build.rs](rust/build.rs).

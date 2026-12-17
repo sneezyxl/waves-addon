@@ -2,9 +2,12 @@
 *, *::before, *::after { box-sizing:border-box }
 html, body { margin:0; width:100%; height:100%; overflow:hidden }
 body { background:transparent; user-select:none }
-/* Match the native rounded window region (native::round, 8px radius). Windows clips that
-   region without anti-aliasing, so the page draws its own smooth curve just inside it. */
-main, #waiting { width:100%; min-height:100%; margin:0; border-radius:8px; padding:16px 18px }
+/* Match the native window region (native::shape). Windows clips that region without
+   anti-aliasing, so the page draws its own smooth curve just inside it. Docked, the corners
+   against the screen go square and the open corners curve (dock.rs radii, set by setDock). */
+main, #waiting { width:100%; min-height:100%; margin:0; padding:16px 18px;
+  border-radius:var(--waves-r-tl,8px) var(--waves-r-tr,8px) var(--waves-r-br,8px) var(--waves-r-bl,8px);
+  transition:border-radius .18s ease-out }
 main[hidden], #waiting[hidden] { display:none }
 #player, header, .tools { min-width:0 }
 #player { display:flow-root }
@@ -100,3 +103,28 @@ header section > .long:hover > .scroll { animation-play-state:paused }
   45%, 55% { transform:translateX(var(--shift)) }
   100% { transform:none }
 }
+
+/* Fluid layouts. host.js sets html[data-layout] from the window size, so the player changes
+   shape as it is stretched: compact under 360px, wide from 520px, and a one-line banner from
+   720px that the window shrinks to (a ticker strip for a screen edge). */
+header img, #placeholder { width:clamp(48px,20vw,120px) }
+nav { max-width:min(100%,420px) }
+html[data-layout=compact] #album { display:none }
+html[data-layout=compact] h1 { font-size:18px }
+html[data-layout=wide] h1 { font-size:24px }
+html[data-layout=wide] #lyrics p { font-size:26px }
+
+html[data-layout=banner] main { padding:8px 16px 10px }
+html[data-layout=banner] #player { display:flex; align-items:center; gap:18px; position:relative; height:46px }
+html[data-layout=banner] header { flex:1; min-width:0; min-height:0; gap:12px; height:100% }
+html[data-layout=banner] header img, html[data-layout=banner] #placeholder { width:44px; border-radius:7px; font-size:20px }
+html[data-layout=banner] header section { display:flex; align-items:baseline; gap:12px }
+html[data-layout=banner] header section > * { flex:0 1 auto; min-width:0; margin:0 }
+html[data-layout=banner] h1 { font-size:17px }
+html[data-layout=banner] #artist { font-size:14px; opacity:.85 }
+html[data-layout=banner] :is(#album, .tools, #expand, footer, #lyrics, #sound, #library, #appearance) { display:none !important }
+html[data-layout=banner] .actions { display:flex }
+html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
+html[data-layout=banner] nav button { width:34px; height:34px }
+html[data-layout=banner] nav #play { width:40px; height:40px }
+html[data-layout=banner] #player > input { position:absolute; left:0; right:0; bottom:-12px; margin:0; height:8px }
