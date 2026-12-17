@@ -75,6 +75,3 @@ main[data-theme=glass] #player { text-shadow:0 1px 4px #0009 }
 #library div { flex-wrap:wrap }
 #library #results { display:block }
 #library #spotifySearch { flex-wrap:nowrap }
-
-/* Core draws a live picture of Spotify's lyrics page over the pane. */
-#lyrics.mirrored { visibility:hidden }

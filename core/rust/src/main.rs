@@ -2,10 +2,10 @@
 mod media;
 mod audio;
 mod lyrics;
-mod mirror;
 mod native;
 mod page;
 mod search;
+mod spotify_lyrics;
 mod worker;
 
 use media::{Control, Output};
@@ -35,7 +35,7 @@ enum Action {
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
     Refocus,
-    Mirror(mirror::State),
+    SpotifyLyrics(spotify_lyrics::State),
 }
 
 struct Host {
@@ -52,9 +52,12 @@ struct Host {
     track: Option<(String,String)>,
     // Lyrics stay on across page rebuilds until the person turns them off.
     lyrics_on: bool,
-    // Live picture of Spotify's own lyrics page over the lyrics pane.
-    thumb: mirror::Thumb,
-    mirror_tx: Option<std::sync::mpsc::Sender<bool>>,
+    // Spotify Desktop's own lyrics, read while the lyrics pane is open.
+    spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
+    spotify_wanted: bool,
+    spotify_lines: spotify_lyrics::Timing,
+    // Last known playback clock: position, playing, when it was received, duration.
+    clock: (u64, bool, Instant, u64),
 }
 
 impl Host {
@@ -72,7 +75,7 @@ impl Host {
     }
 
     fn sleep(&mut self, manual: bool) {
-        self.mirror(None);
+        self.want_spotify(false);
         self.window.set_visible(false);
         self.view.take();
         self.track = None;
@@ -90,24 +93,17 @@ impl Host {
         }
     }
 
-    // The page reports where the lyrics pane is, or None when it is closed.
-    fn mirror(&mut self, pane: Option<mirror::Rect>) {
-        let was = self.thumb.pane.is_some();
-        self.thumb.pane = pane;
-        if pane.is_none() { self.thumb.clear(); self.thumb.spotify = None; }
-        if was != pane.is_some() {
-            if let Some(tx) = &self.mirror_tx { let _ = tx.send(pane.is_some()); }
-        }
-        if pane.is_some() && self.thumb.spotify.is_some() { self.paint_mirror(); }
+    fn want_spotify(&mut self, on: bool) {
+        if self.spotify_wanted == on { return; }
+        self.spotify_wanted = on;
+        self.spotify_lines.reset();
+        if let Some(tx) = &self.spotify_tx { let _ = tx.send(on); }
     }
 
-    fn paint_mirror(&mut self) {
-        if self.thumb.apply(&self.window) {
-            if self.thumb.showing() { self.script("window.mirrorState?.(true)"); }
-        } else {
-            self.thumb.spotify = None;
-            self.script("window.mirrorState?.(false,'Windows could not mirror Spotify. Showing LRCLIB lyrics.')");
-        }
+    fn position(&self) -> u64 {
+        let (at, playing, when, duration) = self.clock;
+        let now = if playing { at + when.elapsed().as_millis() as u64 } else { at };
+        if duration > 0 { now.min(duration) } else { now }
     }
 
     fn script(&self, script: &str) {
@@ -142,8 +138,13 @@ impl Host {
                 } else if self.ready {
                     self.connected = true;
                     self.idle = None;
+                    if v["type"]=="timeline_tick" {
+                        let p=&v["payload"];
+                        self.clock=(p["positionMs"].as_u64().unwrap_or(0),p["playing"].as_bool().unwrap_or(false),Instant::now(),self.clock.3);
+                    }
                     if v["type"]=="track_updated" {
                         let p=&v["payload"];
+                        self.clock.3=p["durationMs"].as_u64().unwrap_or(0);
                         self.track=lyrics::query(p).map(|q|(p["trackId"].as_str().unwrap_or("").to_owned(),q));
                     }
                     self.script(&format!("deliver({v})"));
@@ -194,10 +195,12 @@ fn main() {
         idle: None,
         track: None,
         lyrics_on: false,
-        thumb: mirror::Thumb::default(),
-        mirror_tx: None,
+        spotify_tx: None,
+        spotify_wanted: false,
+        spotify_lines: Default::default(),
+        clock: (0, false, Instant::now(), 0),
     };
-    if !smoke { app.mirror_tx = Some(mirror::start(app.proxy.clone())); }
+    if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
@@ -258,10 +261,8 @@ fn main() {
                 s if s.starts_with("spotify:") && !smoke => {
                     if !native::open_spotify(&s[8..]) { app.script("notify('Could not open Spotify')"); }
                 }
-                "mirror:off" => app.mirror(None),
-                s if s.starts_with("mirror:") && !smoke => {
-                    if let Some(pane) = mirror::parse_pane(&s[7..]) { app.mirror(Some(pane)); }
-                }
+                "spotify-lyrics:on" if !smoke => app.want_spotify(true),
+                "spotify-lyrics:off" => app.want_spotify(false),
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("height:") => {
                     if let Ok(height) = s[7..].parse::<u32>() {
@@ -295,6 +296,25 @@ fn main() {
             Event::UserEvent(Action::Volume(n,level)) if n==app.epoch && app.connected => {
                 app.script(&format!("setSpotifyVolume({})",serde_json::json!(level)));
             }
+            Event::UserEvent(Action::SpotifyLyrics(state)) if app.spotify_wanted && app.ready => match state {
+                spotify_lyrics::State::Lines(page) => {
+                    if let Some(id)=app.track.as_ref().map(|t| t.0.clone()) {
+                        // Spotify's highlight shows up a moment after the line starts.
+                        let at=app.position().saturating_sub(250);
+                        let fresh=app.spotify_lines.update(&id,page,at,app.clock.3);
+                        if let Some(rows)=fresh {
+                            app.script("window.spotifyLyrics?.(true)");
+                            app.media(Output::Event(lyrics::event(&id,rows)));
+                        }
+                    }
+                }
+                spotify_lyrics::State::Off(why) => {
+                    app.spotify_lines.reset();
+                    app.script(&format!("window.spotifyLyrics?.(false,{})",serde_json::json!(why)));
+                }
+            },
+            // LRCLIB is only the fallback while Spotify's own lyrics are showing.
+            Event::UserEvent(Action::Lyrics(..)) if app.spotify_lines.active() => {}
             Event::UserEvent(Action::Lyrics(n,id,lines)) if n==app.epoch && app.ready &&
                 app.track.as_ref().is_some_and(|(current,_)| *current==id) => {
                 match lines {
@@ -305,18 +325,6 @@ fn main() {
             Event::UserEvent(Action::Search(n,result)) if n==app.epoch => {
                 app.script(&format!("window.searchResults?.({result})"));
             }
-            Event::UserEvent(Action::Mirror(state)) if app.thumb.pane.is_some() => match state {
-                mirror::State::On(src) => {
-                    let fresh = app.thumb.spotify.is_none();
-                    app.thumb.spotify = Some(src);
-                    if fresh || app.thumb.showing() { app.paint_mirror(); }
-                }
-                mirror::State::Off(why) => {
-                    app.thumb.spotify = None;
-                    app.thumb.clear();
-                    app.script(&format!("window.mirrorState?.(false,{})", serde_json::json!(why)));
-                }
-            },
             Event::UserEvent(Action::Refocus) => {
                 if let Some(view)=&app.view {
                     let _=view.focus();
