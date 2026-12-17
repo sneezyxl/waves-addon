@@ -182,6 +182,9 @@
     if (!appearance.hidden) closeExtras()
     else restoreLyrics()
   })
+  // Settings replaces the player, so close volume, search and lyrics however it opens.
+  new MutationObserver(() => { if (!appearance.hidden) closeExtras() })
+    .observe(appearance, {attributes:true, attributeFilter:['hidden']})
   // Spotify Desktop owns the volume. Read it when the panel opens and while it stays open,
   // so changes made in Spotify show up here too.
   let poll, lastLevel = 50
@@ -201,34 +204,60 @@
     if (e.key === 'Escape' && appearance.hidden) closeExtras()
   })
   level.ariaLabel = 'Spotify volume'
+  const mute = get('#mute')
+  let tween
   function paintVolume(n) {
+    cancelAnimationFrame(tween)
     level.value = n
     level.nextElementSibling.value = n + '%'
     level.style.setProperty('--progress', n + '%')
-    get('#mute').textContent = n ? 'Mute' : 'Unmute'
+    const label = n ? 'Mute' : 'Unmute'
+    // Fade the label instead of snapping between words.
+    if (mute.textContent !== label) {
+      mute.animate([{opacity:0.15},{opacity:1}], {duration:180, easing:'ease-out'})
+      mute.textContent = label
+    }
     get('#waves').setAttribute('d', !n ? 'M16 10l5 5m0-5-5 5' : 'M16 8q4 4 0 8M19 5q7 7 0 14')
+  }
+  // Glide the slider to a new level for mute and unmute.
+  function glideVolume(to) {
+    const from = level.valueAsNumber, start = performance.now()
+    paintVolume(to)
+    const step = now => {
+      const t = Math.min(1, (now - start) / 180), eased = 1 - (1 - t) ** 3
+      const n = Math.round(from + (to - from) * eased)
+      level.value = n
+      level.nextElementSibling.value = n + '%'
+      level.style.setProperty('--progress', n + '%')
+      if (t < 1) tween = requestAnimationFrame(step)
+    }
+    tween = requestAnimationFrame(step)
   }
   // Send every step while dragging so Spotify follows the thumb, not just the release.
   // The core keeps only the newest level, so a fast drag never queues up stale steps.
-  let sentLevel
-  function setLevel(n) {
+  // A read already on its way from Spotify can be older than the level just picked here.
+  // Ignore reads for a moment after a local change so the button doesn't flicker back.
+  let sentLevel, heldUntil = 0
+  function setLevel(n, glide) {
     if (n) lastLevel = n
-    paintVolume(n)
+    heldUntil = performance.now() + 1200
+    glide ? glideVolume(n) : paintVolume(n)
     if (n !== sentLevel) send('volume:' + (sentLevel = n))
   }
   level.oninput = () => setLevel(level.valueAsNumber)
   level.onchange = () => setLevel(level.valueAsNumber)
   // Spotify's slider has no separate mute, so mute means 0 and unmute restores the last level.
-  get('#mute').onclick = () => setLevel(level.valueAsNumber ? 0 : lastLevel)
+  mute.onclick = () => setLevel(level.valueAsNumber ? 0 : lastLevel, true)
   window.setSpotifyVolume = n => {
     if (n == null) {
       speaker.title = 'Spotify volume not found. Open Spotify Desktop and try again.'
       if (!sound.hidden) { notify('Spotify volume not found'); speaker.onclick() }
       return
     }
+    if (level.matches(':active') || performance.now() < heldUntil) return
     speaker.title = 'Spotify volume ' + n + '%'
     if (n) lastLevel = n
-    if (!level.matches(':active')) paintVolume(n)
+    paintVolume(n)
   }
   shuffle.onclick = () => send('shuffle')
   repeat.onclick = () => send('repeat')
