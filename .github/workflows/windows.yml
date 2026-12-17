@@ -1,6 +1,11 @@
 name: Waves Windows
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional public prerelease tag, e.g. v0.1.0-alpha.1 (main only)'
+        type: string
+        required: false
   push:
     branches: [main]
     paths: ['core/**', 'ui/**', '.github/workflows/windows.yml']
@@ -36,3 +41,29 @@ jobs:
           path: portable/
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Publish verified Windows preview
+    needs: portable
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish this run's portable ZIP and SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]] || exit 1
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Waves-Rust-Windows-x64 --dir portable
+          (cd portable && zip -q ../Waves-Windows-x64.zip Waves.exe README.md)
+          sha256sum Waves-Windows-x64.zip > SHA256SUMS.txt
+          gh release create "$TAG" Waves-Windows-x64.zip SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Waves $TAG for Windows" \
+            --notes "Download **Waves-Windows-x64.zip** below. Extract the ZIP and open **Waves.exe**. This is an unsigned Windows x64 preview. Spotify Desktop and Microsoft Edge WebView2 are required. See the included README for controls, optional LRCLIB requests, and limitations." \
+            --generate-notes
