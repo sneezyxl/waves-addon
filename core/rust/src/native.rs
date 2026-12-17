@@ -100,3 +100,31 @@ pub fn hotkeys(proxy: EventLoopProxy<Action>) {
         }
     });
 }
+
+fn destination(action:&str) -> Option<String> {
+    match action {
+        "library" => Some("spotify:collection:playlists".into()),
+        "liked" => Some("spotify:collection:tracks".into()),
+        "home" => Some("spotify:".into()),
+        _ => {
+            let term=action.strip_prefix("search:")?.trim();
+            if term.is_empty() || term.len()>512 || term.chars().any(char::is_control) {return None;}
+            let escaped=url::form_urlencoded::byte_serialize(term.as_bytes()).collect::<String>().replace('+',"%20");
+            Some(format!("spotify:search:{escaped}"))
+        }
+    }
+}
+
+pub fn open_spotify(action:&str) -> bool {
+    let Some(uri)=destination(action) else {return false};
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(),wide("open").as_ptr(),
+            wide(&uri).as_ptr(),null(),null(),SW_SHOWNORMAL) as isize > 32
+    }
+}
+
+#[test]
+fn spotify_links_only() {
+    assert!(destination("https://example.org").is_none());
+    assert_eq!(destination("search:A & B").unwrap(),"spotify:search:A%20%26%20B");
+}

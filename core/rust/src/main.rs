@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod media;
+mod audio;
+mod lyrics;
 mod native;
 mod page;
 mod worker;
@@ -25,6 +27,7 @@ enum Action {
     ClickThrough,
     Hide,
     CanRestore,
+    Lyrics(u64,String,Option<Vec<serde_json::Value>>),
 }
 
 struct Host {
@@ -38,6 +41,7 @@ struct Host {
     locked: bool,
     connected: bool,
     idle: Option<Instant>,
+    track: Option<(String,String)>,
 }
 
 impl Host {
@@ -57,6 +61,7 @@ impl Host {
     fn sleep(&mut self, manual: bool) {
         self.window.set_visible(false);
         self.view.take();
+        self.track = None;
         self.epoch += 1;
         self.hidden = manual;
         self.ready = false;
@@ -90,10 +95,12 @@ impl Host {
             Output::Waiting if self.connected => {
                 self.connected = false;
                 self.idle = Some(Instant::now() + Duration::from_secs(10));
+                self.track=None;
                 self.script("deliver(null)");
             }
             Output::Waiting => {}
             Output::Rejected => self.script("notify('Unavailable in Spotify')"),
+            Output::Controls(state) => self.script(&format!("window.setControls?.({state})")),
             Output::Event(v) => {
                 if self.view.is_none() {
                     // Re-sample after the new page has installed its listener.
@@ -101,6 +108,10 @@ impl Host {
                 } else if self.ready {
                     self.connected = true;
                     self.idle = None;
+                    if v["type"]=="track_updated" {
+                        let p=&v["payload"];
+                        self.track=lyrics::query(p).map(|q|(p["trackId"].as_str().unwrap_or("").to_owned(),q));
+                    }
                     self.script(&format!("deliver({v})"));
                 }
             }
@@ -116,6 +127,10 @@ fn main() {
     let events = EventLoopBuilder::<Action>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Waves")
+        .with_window_icon(Some(tao::window::Icon::from_rgba(
+            include_bytes!(concat!(env!("OUT_DIR"),"/waves.rgba")).to_vec(),32,32
+        ).unwrap()))
+        .with_transparent(true)
         .with_inner_size(LogicalSize::new(390., 228.))
         .with_visible(false)
         .with_decorations(false)
@@ -139,8 +154,10 @@ fn main() {
         locked: false,
         connected: false,
         idle: None,
+        track: None,
     };
     app.show();
+    let lyric_tx=lyrics::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
     let mut deadline = None;
@@ -153,6 +170,22 @@ fn main() {
             Event::WindowEvent {event:WindowEvent::Resized(_),..} => native::round(&app.window),
             Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => match msg.as_str() {
                 "close" => { *flow = ControlFlow::Exit; return; }
+                "shuffle" => app.command(Control::Shuffle),
+                "repeat" => app.command(Control::Repeat),
+                "mute" => app.command(Control::Mute),
+                s if s.starts_with("volume:") => {
+                    if let Ok(n @ 0..=100)=s[7..].parse::<u8>() { app.command(Control::Volume(n)); }
+                }
+                "lyrics" if !smoke => {
+                    if let Some((id,path))=&app.track {
+                        if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
+                            app.script("lyricError('Busy. Reopen lyrics to retry.')");
+                        }
+                    } else { app.script("lyricError('Missing artist or title')"); }
+                }
+                s if s.starts_with("spotify:") && !smoke => {
+                    if !native::open_spotify(&s[8..]) { app.script("notify('Could not open Spotify')"); }
+                }
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("height:") => {
                     if let Ok(height) = s[7..].parse::<u32>() {
@@ -171,18 +204,24 @@ fn main() {
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
-                        for v in fixtures().take(2) { app.media(Output::Event(v)); }
+                        for v in fixtures().take(3) { app.media(Output::Event(v)); }
                         app.script(include_str!("layout-smoke.js"));
                     }
                 }
                 _ => if let Some(c) = media::parse(&msg) {
                     if smoke && c == Control::Toggle {
-                        let label = if phase==0 { "visible" } else { "restored" };
-                        mark(label);
+                        mark(&format!("visible{phase}"));
                         deadline = Some(Instant::now()+Duration::from_secs(5));
                     } else { app.command(c); }
                 }
             },
+            Event::UserEvent(Action::Lyrics(n,id,lines)) if n==app.epoch && app.ready &&
+                app.track.as_ref().is_some_and(|(current,_)| *current==id) => {
+                match lines {
+                    Some(rows) => app.media(Output::Event(lyrics::event(&id,rows))),
+                    None => app.script("lyricError('LRCLIB unavailable. Reopen lyrics to retry.')"),
+                }
+            }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
             Event::UserEvent(Action::Key(c)) => app.command(c),
             Event::UserEvent(Action::ClickThrough) if app.view.is_some() => {
@@ -202,12 +241,12 @@ fn main() {
         if smoke && deadline.is_some_and(|at| Instant::now()>=at) {
             deadline = None;
             match phase {
-                0 => {
+                0 | 2 | 4 | 6 => {
                     app.sleep(true);
-                    mark("hidden");
+                    mark(&format!("hidden{phase}"));
                     deadline = Some(Instant::now()+Duration::from_secs(6));
                 }
-                1 => {
+                1 | 3 | 5 | 7 => {
                     // Exercise fractional rounding on restore, even on 100% CI desktops.
                     app.window.set_inner_size(LogicalSize::new(390. * 1.25, 228. * 1.25));
                     app.show();

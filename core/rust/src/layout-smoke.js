@@ -19,10 +19,21 @@
   const player = ['#settings', '#player > input', 'footer span:last-child', '#play', '#next']
   if (get('h1').textContent !== 'Tides' || get('#play').title !== 'Pause' || !await fits(player)) return
   const baseline = innerHeight
+  setControls({shuffle:true,repeat:1,volume:[64,false]})
+  if (get('#shuffle').disabled || !get('#repeat').classList.contains('one')) return
+  get('#expand').click()
+  if (!await fits(['#lyrics','#play']) || get('#lyrics p')?.textContent !== 'The tide rolls in') return
+  get('#speaker').click()
+  if (!await fits(['#volume','#mute']) || !get('#lyrics').hidden || get('#volume').value !== '64') return
+  get('#save').click()
+  if (!await fits(['#spotifySearch input','#liked','#lists']) || !get('#sound').hidden) return
+  get('#save').click()
   const original = get('#themes [aria-pressed=true]')
   get('#settings').click()
   get('#themes [value=glass]').click()
   if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return
+  get('#themes [value=game]').click()
+  if (!await fits(['#opacity','#quitPlayer']) || !get('#scene-row').hidden) return
   original.click()
   get('#settings').click()
   if (await fits(player)) {

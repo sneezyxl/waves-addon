@@ -12,8 +12,12 @@ cargo run --locked --manifest-path rust/Cargo.toml
 cargo build --release --locked --manifest-path rust/Cargo.toml
 ```
 
-CI tests Spotify selection, timeline bounds, command parsing and outgoing events against the shared contract. It launches the embedded player with synthetic data, checks the play button response and samples private committed memory for the process tree before, during and after renderer teardown. The smoke mode does not control Spotify or register shortcuts.
+CI tests Spotify selection, timeline bounds, command parsing and outgoing events against the shared contract. It drives playback, lyrics, volume, account handoffs and theme panels with synthetic data at normal and simulated 125% scaling. The Windows smoke test records private committed memory for Waves and its WebView2 descendants over four hide/restore cycles. The smoke mode does not control Spotify or register shortcuts.
 
 ## Desktop checks
 
-Verify Spotify starting late, browser playback alongside Spotify, rapid skips, pause, absolute and relative seek, restart, multiple launches, shortcut conflicts, drag and click-through over borderless WoW at 100%, 150% and 200% scaling. Identical metadata and duration can mask a new recording. Spotify may reject unavailable operations.
+Verify Spotify starting late, browser playback alongside Spotify, rapid skips, pause, absolute and relative seek, restart, multiple launches, shortcut conflicts, drag and click-through over borderless desktop applications at 100%, 150% and 200% scaling. Identical metadata and duration can mask a new recording. Spotify may reject unavailable operations.
+
+## Check memory during playback
+
+Open Task Manager with Ctrl+Shift+Esc. In Processes expand Waves to see its WebView2 children. In Details, right-click a column header and enable Commit size and Handles. Compare the same visible and hidden states after warm-up. Cycle Ctrl+Alt+H, change tracks and reopen lyrics. Watch for a sustained rise in the hidden baseline after waiting for renderer shutdown. A one-time increase or the system-wide WebView2 total cannot diagnose a leak.
