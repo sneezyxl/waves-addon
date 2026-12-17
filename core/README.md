@@ -5,8 +5,8 @@
 On Windows 10 (build 19041+) or 11 x64, extract the entire Waves Windows ZIP and open **Waves.exe**. No SDK, terminal, Spotify developer account or Discord connection is needed. The build is unsigned. The player uses the Microsoft Edge WebView2 Runtime and offers a Microsoft download link if it is missing.
 
 1. Start Waves and Spotify Desktop in either order. Play a song with a timeline. Waves connects automatically and waits if Spotify closes. A second launch leaves the existing window running.
-2. Drag the title bar to position the player. Use play/pause, previous, next and the seek bar. Spotify may reject unavailable commands.
-3. Press **Ctrl+Alt+W** to toggle click-through. Unlock before moving or closing. If another application owns the shortcut, Waves stays interactive. Close with the window's X.
+2. Drag the artwork, song title or waiting screen to position the player. Use play/pause, previous, next and the seek bar. Spotify may reject unavailable commands.
+3. Press **Ctrl+Alt+W** to toggle click-through. Unlock before moving or closing. If another application owns the shortcut, Waves stays interactive. Hover over the player and click × in the top-right corner, or use Alt+F4 when focused.
 
 Only the local player is embedded. Library, categories, shuffle, repeat, volume and lyrics stay in the frontend preview until supported. The host samples SMTC once per second and after commands. It ignores other players, ambiguous sessions and unavailable timelines. Artwork uses bounded JPEG or PNG data with fallback colors. There is no in-game injection.
 

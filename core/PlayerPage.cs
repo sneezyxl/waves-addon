@@ -27,7 +27,24 @@ internal static class PlayerPage
             <script>window.onerror = message => { window.pageError = message }</script>
             <style>
             """ + Asset("player.css") + """
-            body { background:#101215; overflow:auto }
+            body { background:#101215; overflow:hidden; user-select:none }
+            main, #waiting { width:100%; height:100vh; border-radius:0 }
+            header, #waiting { -webkit-app-region:drag; app-region:drag; cursor:move }
+            header { min-height:88px; padding-right:16px }
+            img { -webkit-user-drag:none }
+            button, input { -webkit-app-region:no-drag; app-region:no-drag }
+            #closeWaves {
+              position:fixed; top:6px; right:7px; width:26px; height:26px; z-index:2;
+              font:18px/1 "Segoe UI",sans-serif; background:#101215bf; color:white;
+              opacity:0; transition:opacity .12s;
+            }
+            body:hover #closeWaves, #closeWaves:focus-visible { opacity:1 }
+            #closeWaves:hover { background:#a52b35 }
+            #notice {
+              position:fixed; left:50%; bottom:12px; transform:translateX(-50%);
+              background:#101215ef; color:white; padding:6px 12px; border-radius:14px;
+              pointer-events:none; font-size:12px; white-space:nowrap;
+            }
             #categories, #catalog, #save, .actions, #repeat, #shuffle, #library, #sound { display:none !important }
             nav { max-width:212px }
             main[hidden], #waiting[hidden] { display:none }
@@ -39,6 +56,8 @@ internal static class PlayerPage
             <div id="waiting" role="status"><strong>Ready for Spotify</strong>
             Play a song in Spotify Desktop. Waves will connect automatically.
             If this stays here, check that only one Spotify player is open and the track has a timeline.</div>
+            <button id="closeWaves" type="button" title="Close Waves" aria-label="Close Waves">×</button>
+            <div id="notice" role="status" hidden></div>
             <main hidden>
             """);
         html = ReplaceOnce("<script src=\"player.js\"></script>", "<script>" + Asset("player.js") + "</script>");
