@@ -38,6 +38,7 @@ pub fn round(window: &Window) {
         return;
     };
     let size = window.inner_size();
+    // 20px corner radius. host.css rounds the page to the same radius.
     let d = (40. * window.scale_factor()).round() as i32;
     unsafe {
         let region = CreateRoundRectRgn(0, 0, size.width as i32 + 1, size.height as i32 + 1, d, d);
