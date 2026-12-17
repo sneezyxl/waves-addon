@@ -89,3 +89,14 @@ html[data-edge], html[data-edge] * { cursor:ew-resize !important }
 html:is([data-edge=n],[data-edge=s]), html:is([data-edge=n],[data-edge=s]) * { cursor:ns-resize !important }
 html:is([data-edge=nw],[data-edge=se]), html:is([data-edge=nw],[data-edge=se]) * { cursor:nwse-resize !important }
 html:is([data-edge=ne],[data-edge=sw]), html:is([data-edge=ne],[data-edge=sw]) * { cursor:nesw-resize !important }
+
+/* Long title, artist and album text scrolls to show the rest (host.js adds .long). */
+header section > .long { text-overflow:clip;
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 18px),transparent) }
+header section > .long > .scroll { display:inline-block; animation:wavesTitleScroll var(--scroll-time) ease-in-out 1s infinite }
+header section > .long:hover > .scroll { animation-play-state:paused }
+@keyframes wavesTitleScroll {
+  0%, 10% { transform:none }
+  45%, 55% { transform:translateX(var(--shift)) }
+  100% { transform:none }
+}
