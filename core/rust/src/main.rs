@@ -16,6 +16,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::windows::WindowBuilderExtWindows,
     window::{Window, WindowBuilder},
 };
 use worker::Request;
@@ -140,6 +141,10 @@ fn main() {
         .with_inner_size(LogicalSize::new(390., 228.))
         .with_visible(false)
         .with_decorations(false)
+        // tao keeps an invisible resize frame around undecorated windows with a shadow. The
+        // rounded region starts at the window edge, so that frame showed as a light strip on
+        // the left. Without the shadow the client area fills the whole window.
+        .with_undecorated_shadow(false)
         .with_resizable(false)
         .with_always_on_top(true)
         .build(&events)
