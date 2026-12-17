@@ -32,6 +32,43 @@ fn pixels(n:u32)->Vec<u8> {
     out
 }
 
+const MANIFEST:&str=r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="sneezyxl.Waves" version="0.0.0.0" processorArchitecture="amd64"/>
+  <description>Waves mini player for Spotify</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges>
+      <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+    </requestedPrivileges></security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application>
+  </compatibility>
+  <dependency><dependentAssembly>
+    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+      processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+  </dependentAssembly></dependency>
+</assembly>
+"#;
+
+fn resources()->String {
+    let version=env::var("CARGO_PKG_VERSION").unwrap();
+    let mut parts=version.split(['.','-']).map(|p|p.parse::<u16>().unwrap_or(0));
+    let mut n=[0u16;4];
+    for v in n.iter_mut().take(3) { *v=parts.next().unwrap_or(0); }
+    let n=format!("{},{},{},{}",n[0],n[1],n[2],n[3]);
+    let text=|key:&str,value:&str| format!("            VALUE \"{key}\", \"{value}\\0\"\r\n");
+    let mut rc=String::from("1 ICON \"waves.ico\"\r\n1 24 \"waves.manifest\"\r\n");
+    rc+=&format!("1 VERSIONINFO\r\nFILEVERSION {n}\r\nPRODUCTVERSION {n}\r\nFILEOS 0x40004\r\nFILETYPE 0x1\r\nBEGIN\r\n");
+    rc+="    BLOCK \"StringFileInfo\"\r\n    BEGIN\r\n        BLOCK \"040904B0\"\r\n        BEGIN\r\n";
+    for (k,v) in [("CompanyName","sneezyxl"),("FileDescription","Waves mini player for Spotify"),
+        ("FileVersion",version.as_str()),("InternalName","waves"),("OriginalFilename","Waves.exe"),
+        ("ProductName","Waves"),("ProductVersion",version.as_str()),
+        ("LegalCopyright","Open source, github.com/sneezyxl/waves-addon")] { rc+=&text(k,v); }
+    rc+="        END\r\n    END\r\n    BLOCK \"VarFileInfo\"\r\n    BEGIN\r\n        VALUE \"Translation\", 0x409, 1200\r\n    END\r\nEND\r\n";
+    rc
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let dir=PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -54,7 +91,10 @@ fn main() {
     }
     ico.extend(images);
     fs::write(dir.join("waves.ico"),ico).unwrap();
-    fs::write(dir.join("waves.rc"),"1 ICON \"waves.ico\"\r\n").unwrap();
+    // Publisher, version and manifest: unsigned apps without them look like throwaway
+    // tools to antivirus heuristics, and Explorer shows them as blank.
+    fs::write(dir.join("waves.manifest"),MANIFEST).unwrap();
+    fs::write(dir.join("waves.rc"),resources()).unwrap();
     let kits=PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap()).join(r"Windows Kits\10\bin");
     let rc=fs::read_dir(kits).into_iter().flatten().flatten()
         .map(|p|p.path().join(r"x64\rc.exe")).filter(|p|p.is_file()).max()
@@ -62,4 +102,6 @@ fn main() {
     assert!(Command::new(rc).current_dir(&dir).args(["/nologo","waves.rc"])
         .status().expect("Windows SDK rc.exe").success());
     println!("cargo:rustc-link-arg-bin=waves={}",dir.join("waves.res").display());
+    // The manifest above is embedded as a resource, so the linker must not add its own.
+    println!("cargo:rustc-link-arg-bin=waves=/MANIFEST:NO");
 }
