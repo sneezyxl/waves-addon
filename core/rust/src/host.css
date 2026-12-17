@@ -18,6 +18,7 @@ nav { max-width:304px; margin-top:5px }
 /* Settings replaces playback in place. Let the native window follow taller themes. */
 main:has(#appearance:not([hidden])) :is(nav,footer,#player > input,header > img,header section,.actions,#save,#placeholder) { display:none }
 main:has(#appearance:not([hidden])) header { min-height:32px }
+main:has(#appearance:not([hidden])) :is(#sound,#library) { display:none !important }
 main:has(#appearance:not([hidden])) header::before { content:"Appearance"; font-size:17px; font-weight:600 }
 #settings[aria-expanded=true] { width:auto; padding:0 14px; border-radius:20px; font-weight:600 }
 #settings[aria-expanded=true] svg { display:none }
