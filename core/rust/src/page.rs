@@ -21,7 +21,8 @@ pub fn create(
         .replace(r#"<script src="preview.js"></script>"#, &format!("<script>{}</script>",include_str!("host.js")));
     WebViewBuilder::new()
         .with_html(html)
-        .with_background_color((16, 18, 21, 255))
+        .with_transparent(true)
+        .with_background_color((0, 0, 0, 0))
         .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_ipc_handler(move |request| {
             let _ = proxy.send_event(Action::Page(generation, request.body().clone()));

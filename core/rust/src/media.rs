@@ -1,3 +1,4 @@
+use windows::Media::MediaPlaybackAutoRepeatMode as Repeat;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,6 +51,10 @@ fn artwork(reference: IRandomAccessStreamReference) -> Result<Option<String>> {
         "png"
     } else if bytes.starts_with(&[255, 216, 255]) {
         "jpeg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12)==Some(b"WEBP") {
+        "webp"
+    } else if bytes.starts_with(b"BM") {
+        "bmp"
     } else {
         return Ok(None);
     };
@@ -66,6 +71,10 @@ pub enum Control {
     Prev,
     Seek(i64),
     Jump(i64),
+    Shuffle,
+    Repeat,
+    Volume(u8),
+    Mute,
 }
 
 pub fn parse(input: &str) -> Option<Control> {
@@ -105,6 +114,7 @@ pub struct Player {
     key: Option<(String, String, String, String, i64)>,
     id: u64,
     retry: Option<Instant>,
+    last_controls: Option<Value>,
     last_tick: Option<(i64, bool)>,
 }
 
@@ -112,11 +122,13 @@ pub enum Output {
     Event(Value),
     Waiting,
     Rejected,
+    Controls(Value),
 }
 
 impl Player {
     pub fn clear(&mut self) {
         self.manager = None;
+        self.last_controls = None;
         self.key = None;
         self.last_tick = None;
         self.retry = None;
@@ -169,9 +181,26 @@ impl Player {
             return Ok(false);
         }
         let changed = self.key.as_ref() != Some(&key);
+        let controls = info.Controls().ok();
+        let shuffle = info.IsShuffleActive().and_then(|v|v.Value()).ok()
+            .filter(|_|controls.as_ref().is_some_and(|v|v.IsShuffleEnabled().unwrap_or(false)));
+        let repeat = info.AutoRepeatMode().and_then(|v|v.Value()).ok()
+            .filter(|_|controls.as_ref().is_some_and(|v|v.IsRepeatEnabled().unwrap_or(false)));
         if let Some(c) = command {
             let accepted = (|| -> Result<bool> {
                 match c {
+                    Control::Shuffle => match shuffle {
+                        Some(on) => s.TryChangeShuffleActiveAsync(!on)?.get(),
+                        None => Ok(false),
+                    },
+                    Control::Repeat => match repeat {
+                        Some(mode) => s.TryChangeAutoRepeatModeAsync(match mode {
+                            Repeat::None => Repeat::List, Repeat::List => Repeat::Track, _ => Repeat::None,
+                        })?.get(),
+                        None => Ok(false),
+                    },
+                    Control::Volume(n) => crate::audio::change(Some(n)),
+                    Control::Mute => crate::audio::change(None),
                     Control::Toggle => s.TryTogglePlayPauseAsync()?.get(),
                     Control::Next => s.TrySkipNextAsync()?.get(),
                     Control::Prev => s.TrySkipPreviousAsync()?.get(),
@@ -205,6 +234,11 @@ impl Player {
             if changed || url.is_some() {
                 emit(Output::Event(track(&id, &key.1, &key.2, &key.3, duration, url)));
             }
+        }
+        let state=json!({"shuffle":shuffle,"repeat":repeat.map(|v|v.0),"volume":crate::audio::read()});
+        if self.last_controls.as_ref()!=Some(&state) || command.is_some() || changed {
+            self.last_controls=Some(state.clone());
+            emit(Output::Controls(state));
         }
         self.key = Some(key);
         if self.last_tick != Some((pos, playing)) {
