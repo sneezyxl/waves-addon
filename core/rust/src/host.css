@@ -84,8 +84,8 @@ main[data-theme=glass] #player { text-shadow:0 1px 4px #0009 }
 #lyrics::-webkit-scrollbar-button, #results::-webkit-scrollbar-button, main::-webkit-scrollbar-button { display:none; width:0; height:0 }
 #lyrics::-webkit-scrollbar-track, #results::-webkit-scrollbar-track, main::-webkit-scrollbar-track { background:transparent }
 #lyrics::-webkit-scrollbar-thumb, #results::-webkit-scrollbar-thumb, main::-webkit-scrollbar-thumb { min-height:28px; border:3px solid transparent; border-radius:5px;
-  background:color-mix(in srgb,var(--ink) 22%,transparent) padding-box }
-#lyrics:hover::-webkit-scrollbar-thumb, #results:hover::-webkit-scrollbar-thumb, main:hover::-webkit-scrollbar-thumb { background-color:color-mix(in srgb,var(--ink) 40%,transparent) }
+  background:color-mix(in srgb,var(--ink) 30%,transparent) padding-box }
+#lyrics:hover::-webkit-scrollbar-thumb, #results:hover::-webkit-scrollbar-thumb, main:hover::-webkit-scrollbar-thumb { background-color:color-mix(in srgb,var(--ink) 50%,transparent) }
 #lyrics::-webkit-scrollbar-thumb:hover, #results::-webkit-scrollbar-thumb:hover, main::-webkit-scrollbar-thumb:hover,
-#lyrics::-webkit-scrollbar-thumb:active, #results::-webkit-scrollbar-thumb:active, main::-webkit-scrollbar-thumb:active { background-color:color-mix(in srgb,var(--ink) 65%,transparent) }
+#lyrics::-webkit-scrollbar-thumb:active, #results::-webkit-scrollbar-thumb:active, main::-webkit-scrollbar-thumb:active { background-color:color-mix(in srgb,var(--ink) 70%,transparent) }
 #lyrics::-webkit-scrollbar-corner, #results::-webkit-scrollbar-corner, main::-webkit-scrollbar-corner { background:transparent }
