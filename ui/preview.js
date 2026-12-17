@@ -1,4 +1,51 @@
 ﻿// Local playback simulation. Shuffle and repeat stay outside the IPC protocol.
+// Synthetic scenery only. No screen capture or game access.
+const scenery = document.createElement('canvas')
+scenery.id = 'scenery'
+scenery.width = 1200
+scenery.height = 800
+scenery.setAttribute('aria-hidden','true')
+document.body.append(scenery)
+
+function drawScene(name) {
+  const [sky,horizon,ridge,pines] = {
+    Forest:['#255962','#aac286','#365f50','#102f2b'],
+    Snow:['#a2c9e9','#fffcef','#c2d7e9','#7093ac'],
+    Canyon:['#b65738','#ffca75','#a43d27','#552033'],
+    Night:['#0a1028','#514473','#252246','#0b1228']
+  }[name]
+  const c = scenery.getContext('2d')
+  const gradient = c.createLinearGradient(0,0,0,480)
+  gradient.addColorStop(0,sky)
+  gradient.addColorStop(1,horizon)
+  c.fillStyle = gradient
+  c.fillRect(0,0,1200,800)
+  c.fillStyle = '#fff6cf'
+  c.beginPath()
+  c.arc(920,143,55,0,Math.PI*2)
+  c.fill()
+  for (let layer=0;layer<5;layer++) {
+    c.fillStyle = layer < 3 ? ridge : pines
+    c.globalAlpha = .45 + layer*.13
+    c.beginPath()
+    c.moveTo(0,800)
+    for (let x=0;x<=1200;x+=20) {
+      const y = 235 + layer*94 + 72*Math.sin(x/127+layer*3) + 27*Math.sin(x/36+layer)
+      c.lineTo(x,y + 10*Math.cos(x*layer))
+    }
+    c.lineTo(1200,800)
+    c.fill()
+  }
+  c.globalAlpha = 1
+  // Average the area behind the top-centered player, excluding its own UI.
+  const width = Math.min(1200,390*1200/innerWidth)
+  const height = Math.min(800,300*800/innerHeight)
+  const probe = document.createElement('canvas').getContext('2d')
+  probe.imageSmoothingQuality = 'high'
+  probe.drawImage(scenery,(1200-width)/2,0,width,height,0,0,1,1)
+  return Array.from(probe.getImageData(0,0,1,1).data.slice(0,3))
+}
+
 function landscape(sky,sea,sun) {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 400
@@ -55,7 +102,7 @@ const receive = makePlayer(({type,payload}) => {
   if (type === 'player_seek') ms = payload.positionMs
   last = performance.now()
   tick()
-})
+}, drawScene)
 function tick() {
   receive({type:'timeline_tick',payload:{trackId:tracks[index].trackId,positionMs:ms,playing}})
 }

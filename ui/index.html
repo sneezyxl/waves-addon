@@ -62,11 +62,25 @@
       <button value="dark">Dark</button>
       <button value="system">System</button>
       <button value="glass">Glass</button>
+      <button value="game" hidden>Adaptive Game</button>
     </div>
     <label id="glass-options" hidden>Density
       <input id="density" type="range" min="0" max="100" value="50">
       <output for="density"></output>
     </label>
+    <div id="effects" hidden>
+      <label class="level">Background opacity
+        <input id="opacity" type="range" min="0" max="100" value="100">
+        <output for="opacity"></output>
+      </label>
+      <label id="scene-row" hidden>Preview scene
+        <select id="scene">
+          <option>Forest</option><option>Snow</option><option>Canyon</option><option>Night</option>
+        </select>
+      </label>
+      <label><input id="contrast" type="checkbox" checked>Automatic contrast</label>
+      <label><input id="smooth" type="checkbox" checked>Smooth transitions</label>
+    </div>
   </div>
   <form id="library" aria-labelledby="library-title" hidden>
       <strong id="library-title">Save to</strong>
@@ -88,7 +102,7 @@
     <div id="search-status" role="status"></div>
     <div id="results"></div>
   </div>
-  <img id="frost" alt="" hidden>
+  <div id="surface" hidden><img id="frost" alt="" hidden></div>
 </main>
 <script src="player.js"></script>
 <script src="preview.js"></script>
