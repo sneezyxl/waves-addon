@@ -16,7 +16,24 @@
   quit.id = 'quitPlayer'
   quit.type = 'button'
   quit.textContent = 'Quit Waves'
-  appearance.append(quit)
+  // LRCLIB permission, asked once and remembered. Waves never grants it on its own.
+  // It gives exact timing to Spotify's lyrics and is the backup when Spotify has none.
+  const timing = document.createElement('button')
+  timing.id = 'lrclibTiming'
+  timing.type = 'button'
+  timing.title = 'Send song title, artist, album and duration to LRCLIB for exact lyric timing'
+  let allowed = false
+  try { allowed = localStorage.getItem('waves.lrclib') === '1' } catch {}
+  function allowLrclib(on) {
+    allowed = on
+    try { on ? localStorage.setItem('waves.lrclib','1') : localStorage.removeItem('waves.lrclib') } catch {}
+    send(on ? 'lrclib:allow' : 'lrclib:deny')
+    timing.textContent = 'Exact lyric timing (LRCLIB): ' + (on ? 'On' : 'Off')
+    timing.setAttribute('aria-pressed', String(on))
+  }
+  timing.onclick = () => allowLrclib(!allowed)
+  allowLrclib(allowed)
+  appearance.append(timing, quit)
   quit.onclick = document.querySelector('#quitWaiting').onclick = () => send('close')
   settings.addEventListener('click', () => {
     settings.title = appearance.hidden ? 'Appearance settings' : 'Done'
@@ -281,11 +298,12 @@
       if (spotifyState !== 'on') lyrics.replaceChildren()
       return
     }
+    if (!active && allowed) { active = true; send('lyrics:on') }
     if (!active) {
       const permit = document.createElement('button')
       permit.id = 'fetchLyrics'
       permit.textContent = 'Load synced lyrics'
-      permit.onclick = () => { active = true; send('lyrics:on'); loadLines() }
+      permit.onclick = () => { allowLrclib(true); active = true; send('lyrics:on'); loadLines() }
       lyrics.replaceChildren('While lyrics are open, send song title, artist, album and duration to LRCLIB.',permit)
       return
     }
