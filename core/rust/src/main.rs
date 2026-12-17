@@ -167,7 +167,12 @@ fn main() {
                 *flow = ControlFlow::Exit;
                 return;
             }
-            Event::WindowEvent {event:WindowEvent::Resized(_),..} => native::round(&app.window),
+            Event::WindowEvent {event:WindowEvent::Resized(_),..} => {
+                native::round(&app.window);
+                if let Some(view)=&app.view {
+                    let _=view.set_bounds(page::bounds(&app.window));
+                }
+            }
             Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => match msg.as_str() {
                 "close" => { *flow = ControlFlow::Exit; return; }
                 "shuffle" => app.command(Control::Shuffle),
@@ -242,7 +247,9 @@ fn main() {
             deadline = None;
             match phase {
                 0 | 2 | 4 | 6 => {
+                    assert!(native::has_webview(&app.window), "missing WebView container");
                     app.sleep(true);
+                    assert!(!native::has_webview(&app.window), "orphaned WebView container");
                     mark(&format!("hidden{phase}"));
                     deadline = Some(Instant::now()+Duration::from_secs(6));
                 }
