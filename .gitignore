@@ -1,0 +1,34 @@
+# .NET and Visual Studio
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+TestResults/
+artifacts/
+
+# Rust
+target/
+**/*.rs.bk
+
+# Node and frontend tools
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+.cache/
+*.tsbuildinfo
+*.log
+
+# WebView2 runtime profiles
+*.WebView2/
+WebView2Data/
+EBWebView/
+
+# Local settings and OS metadata
+.env
+.env.*
+!.env.example
+Thumbs.db
+.DS_Store
