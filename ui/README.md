@@ -7,6 +7,12 @@ Click the speaker to show the volume slider. Unmute restores the previous
 level. Volume is simulated until the IPC contract supports reading and
 setting Spotify volume.
 
+Use the plus button to select Liked Songs and sample playlists. Done applies
+the changes. Click the checkmark to edit them. These selections use local
+browser storage when available. The IPC contract has no library commands,
+playlist data or stable Spotify library identifiers. Both owners will need
+to agree on integration before this can update a real account.
+
 No build or package installation is required. Run these checks from ui/ with
 Node 22+ and Edge installed (set EDGE to override the executable path).
 
