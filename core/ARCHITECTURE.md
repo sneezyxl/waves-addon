@@ -1,6 +1,36 @@
 # How core works
 
-A map of everything in `core/`: what each part does, how a message travels from Spotify to the screen and back, and which file to open. Every name in bold links to the file or folder on GitHub. For setup and build commands see [core/README.md](README.md). For what people see and press, see the [player guide](rust/README.md).
+A map of everything in `core/`: what each part does, how a message travels from Spotify to the screen and back, and which file to open. Every file name links to the file or folder on GitHub. For setup and build commands see [core/README.md](README.md). For what people see and press, see the [player guide](rust/README.md).
+
+## What's in this folder
+
+Click a name to open it.
+
+| Path | What it is |
+| --- | --- |
+| [core/](./) | Everything Jose owns. Nothing here is edited by ui/ PRs. |
+| ├─ [README.md](README.md) | Setup, build commands and desktop checks |
+| ├─ [ARCHITECTURE.md](ARCHITECTURE.md) | This guide |
+| ├─ [ci.ps1](ci.ps1) | Runs tests, build and smoke test (what CI runs) |
+| └─ [rust/](rust/) | The Windows app |
+| &nbsp;&nbsp;&nbsp;├─ [README.md](rust/README.md) | Player guide that ships in the zip (shortcuts, features) |
+| &nbsp;&nbsp;&nbsp;├─ [Cargo.toml](rust/Cargo.toml) | Dependencies and release size settings |
+| &nbsp;&nbsp;&nbsp;├─ [build.rs](rust/build.rs) | Draws the app icon at build time |
+| &nbsp;&nbsp;&nbsp;├─ [smoke.ps1](rust/smoke.ps1) | Launches the real exe and measures memory |
+| &nbsp;&nbsp;&nbsp;└─ [src/](rust/src/) | Source code |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [main.rs](rust/src/main.rs) | Event loop, the hub that everything reports to |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [page.rs](rust/src/page.rs) | Builds the WebView page from ui/ plus host files |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [worker.rs](rust/src/worker.rs) | Playback polling thread |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [media.rs](rust/src/media.rs) | Windows media controls: track, clock, play/pause/seek |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [audio.rs](rust/src/audio.rs) | Spotify's volume slider |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [spotify_lyrics.rs](rust/src/spotify_lyrics.rs) | Reads Spotify's own lyrics page |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [lyrics.rs](rust/src/lyrics.rs) | LRCLIB lyrics fallback |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [search.rs](rust/src/search.rs) | Search and play inside Spotify |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [native.rs](rust/src/native.rs) | Window shape, glass, title bar, shortcuts, spotify: links |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [size.rs](rust/src/size.rs) | Window size and resizing |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [host.js](rust/src/host.js) | Core's script inside the page |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [host.css](rust/src/host.css) | Core's window-only styles |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ [layout-smoke.js](rust/src/layout-smoke.js) | Layout check run during the smoke test |
 
 ## The big picture
 
@@ -106,6 +136,20 @@ Everything else (volume, search, lyrics source, resizing, glass) is a plain text
 | `backdrop:blur` / `none` | Turns the glass blur on or off |
 | `drag`, `resize:<edge>`, `height:<px>:<0/1>` | Moves, resizes and fits the window |
 | `close` | Saves the size and quits |
+
+## Performance, size and memory
+
+Numbers from the [Windows build on main](https://github.com/sneezyxl/waves-addon/actions/runs/50102440735) (after the resize PR) and the release downloads. The GitHub Windows machine has no Spotify, so these are the player with test data, not a live song.
+
+| What | Now | How it's kept small |
+| --- | --- | --- |
+| Download | About 400 KB zipped ([v0.1.0-alpha.2](https://github.com/sneezyxl/waves-addon/releases/tag/v0.1.0-alpha.2)) | Release builds optimize for size and strip symbols ([Cargo.toml](rust/Cargo.toml)); the page is compiled into the exe; Windows supplies WebView2 |
+| Memory, player showing | About 96 to 103 MB private memory for Waves plus its WebView2 processes (7 processes), of which Waves itself is about 4 MB | One small page, cover art capped at 2 MiB, unchanged covers skipped |
+| Memory, hidden (Ctrl+Alt+H) | About 4 MB, 1 process | Hiding destroys the WebView entirely (`Host::sleep` in [main.rs](rust/src/main.rs)) |
+| Leaks | Over four hide/show cycles the hidden baseline rose 3.9 to 4.5 MB and handles stayed flat (282 to 284) | Checked every build by [smoke.ps1](rust/smoke.ps1) |
+| CPU | Not measured yet | Media polls once a second only while visible; volume, lyrics and search threads sleep until asked; Spotify lyrics poll every 250 ms only while that pane is open |
+
+The project's targets in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#measurement) are under 120 MB total memory and under 1% CPU while active, so memory is inside the target. CPU and the effect on a game's frame time still need a measurement on a real PC with Spotify playing. To check memory yourself, follow "Check memory during playback" in [README.md](README.md#check-memory-during-playback).
 
 ## What's new (Dec 17)
 
