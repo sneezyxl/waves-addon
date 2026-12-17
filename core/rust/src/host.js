@@ -19,7 +19,8 @@
   appearance.append(quit)
   quit.onclick = document.querySelector('#quitWaiting').onclick = () => send('close')
   settings.addEventListener('click', () => {
-    settings.setAttribute('aria-label', appearance.hidden ? 'Appearance settings' : 'Done')
+    settings.title = appearance.hidden ? 'Appearance settings' : 'Done'
+    settings.setAttribute('aria-label', settings.title)
   })
 
   // Measure content independently of the current viewport height to allow shrinking.

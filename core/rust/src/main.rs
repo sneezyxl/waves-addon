@@ -156,7 +156,8 @@ fn main() {
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("height:") => {
                     if let Ok(height) = s[7..].parse::<u32>() {
-                        let scale = app.window.scale_factor();
+                        let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
+                        let scale = app.window.scale_factor() * zoom;
                         let size = app.window.inner_size();
                         let target = (height.clamp(228, 540) as f64 * scale).ceil() as u32;
                         if size.height != target {
@@ -206,7 +207,12 @@ fn main() {
                     mark("hidden");
                     deadline = Some(Instant::now()+Duration::from_secs(6));
                 }
-                1 => app.show(),
+                1 => {
+                    // Exercise fractional rounding on restore, even on 100% CI desktops.
+                    app.window.set_inner_size(LogicalSize::new(390. * 1.25, 228. * 1.25));
+                    app.show();
+                    app.view.as_ref().unwrap().zoom(1.25).unwrap();
+                }
                 _ => { *flow = ControlFlow::Exit; return; }
             }
             phase += 1;
