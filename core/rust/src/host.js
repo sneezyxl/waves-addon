@@ -66,14 +66,17 @@
   // Top and bottom work while the player shows: dragging taller opens lyrics to fill the room.
   const EDGE = 6, CORNER = 22
   let resizing = false
+  // Edges docked against the screen (compass letters from setDock) can't be grabbed.
+  let flush = ''
   function edgeAt(x, y) {
-    const tall = !panel.hidden && appearance.hidden
+    const banner = document.documentElement.dataset.layout === 'banner'
+    const tall = !panel.hidden && appearance.hidden && !banner
     const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
     const corner = tall && dx < CORNER && dy < CORNER
     const v = !tall ? '' : (y < EDGE || corner && y < CORNER) ? 'n' :
       (y >= innerHeight - EDGE || corner && y >= innerHeight - CORNER) ? 's' : ''
     const h = (x < EDGE || corner && x < CORNER) ? 'w' : (x >= innerWidth - EDGE || corner && x >= innerWidth - CORNER) ? 'e' : ''
-    return v + h
+    return [...v + h].filter(side => !flush.includes(side)).join('')
   }
   document.addEventListener('mousemove', event => {
     if (resizing && !event.buttons) {
@@ -513,9 +516,10 @@
   syncBackdrop()
   // Core says where Waves is docked ('corner', 'edge' or 'float') and the corner radii that
   // hug it, clockwise from top-left. The outline animates to them; see host.css.
-  window.setDock = (kind, radii) => {
+  window.setDock = (kind, radii, sides = '') => {
     const root = document.documentElement
     root.dataset.dock = kind
+    flush = sides
     ;['tl', 'tr', 'br', 'bl'].forEach((c, i) => root.style.setProperty('--waves-r-' + c, radii[i] + 'px'))
   }
   send('ready')

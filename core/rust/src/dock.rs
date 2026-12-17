@@ -288,9 +288,13 @@ impl Dock {
 
     /// The call that tells the page its dock and outline.
     pub fn script(&self) -> String {
-        let kind = self.sides().kind();
+        let sides = self.sides();
+        let kind = sides.kind();
         let [tl, tr, br, bl] = self.target;
-        format!("window.setDock?.('{kind}',[{tl},{tr},{br},{bl}])")
+        // Compass letters of the edges against the screen, which can't be grabbed to resize.
+        let flush: String = [(sides.top, 'n'), (sides.bottom, 's'), (sides.left, 'w'), (sides.right, 'e')]
+            .into_iter().filter(|s| s.0).map(|s| s.1).collect();
+        format!("window.setDock?.('{kind}',[{tl},{tr},{br},{bl}],'{flush}')")
     }
 }
 
@@ -396,7 +400,7 @@ mod tests {
         d.morph_at = Some(Instant::now());
         assert!(d.morph_due());
         assert_eq!(d.region, [0., 0., 28., 0.]);
-        assert!(d.script().contains("'corner',[0,0,28,0]"));
+        assert!(d.script().contains("'corner',[0,0,28,0],'nw'"));
     }
 
     #[test]
