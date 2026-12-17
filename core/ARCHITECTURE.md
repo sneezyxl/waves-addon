@@ -1,0 +1,163 @@
+# How core works
+
+A map of everything in `core/`: what each part does, how a message travels from Spotify to the screen and back, and which file to open. Every file name links to the file or folder on GitHub. For setup and build commands see [core/README.md](README.md). For what people see and press, see the [player guide](rust/README.md).
+
+## What's in this folder
+
+Click a name to open it.
+
+| Path | What it is |
+| --- | --- |
+| [core/](./) | Everything Jose owns. Nothing here is edited by ui/ PRs. |
+| ├─ [README.md](README.md) | Setup, build commands and desktop checks |
+| ├─ [ARCHITECTURE.md](ARCHITECTURE.md) | This guide |
+| ├─ [ci.ps1](ci.ps1) | Runs tests, build and smoke test (what CI runs) |
+| └─ [rust/](rust/) | The Windows app |
+| &nbsp;&nbsp;&nbsp;├─ [README.md](rust/README.md) | Player guide that ships in the zip (shortcuts, features) |
+| &nbsp;&nbsp;&nbsp;├─ [Cargo.toml](rust/Cargo.toml) | Dependencies and release size settings |
+| &nbsp;&nbsp;&nbsp;├─ [build.rs](rust/build.rs) | Draws the app icon and embeds version info and the manifest at build time |
+| &nbsp;&nbsp;&nbsp;├─ [smoke.ps1](rust/smoke.ps1) | Launches the real exe and measures memory |
+| &nbsp;&nbsp;&nbsp;└─ [src/](rust/src/) | Source code |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [main.rs](rust/src/main.rs) | Event loop, the hub that everything reports to |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [page.rs](rust/src/page.rs) | Builds the WebView page from ui/ plus host files |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [worker.rs](rust/src/worker.rs) | Playback polling thread |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [media.rs](rust/src/media.rs) | Windows media controls: track, clock, play/pause/seek |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [audio.rs](rust/src/audio.rs) | Spotify's volume slider |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [spotify_lyrics.rs](rust/src/spotify_lyrics.rs) | Reads Spotify's own lyrics page |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [lyrics.rs](rust/src/lyrics.rs) | LRCLIB lyrics fallback |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [search.rs](rust/src/search.rs) | Search and play inside Spotify |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [native.rs](rust/src/native.rs) | Window shape, glass, title bar, shortcuts, spotify: links |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [size.rs](rust/src/size.rs) | Window size and resizing |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [host.js](rust/src/host.js) | Core's script inside the page |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [host.css](rust/src/host.css) | Core's window-only styles |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└─ [layout-smoke.js](rust/src/layout-smoke.js) | Layout check run during the smoke test |
+
+## The big picture
+
+Waves is one Rust program. It opens a borderless, always-on-top window, puts a WebView2 page inside it, and runs a few background threads that talk to Windows and to the Spotify Desktop app. The page is built from rdzaugie's files in [ui/](../ui/) plus a small core layer ([host.js](rust/src/host.js) and [host.css](rust/src/host.css)) that connects the buttons to the Rust side.
+
+```mermaid
+flowchart LR
+    subgraph Windows
+        SMTC["Windows media controls (SMTC)"]
+        SP["Spotify Desktop app<br/>(UI Automation)"]
+        KEYS["Global shortcuts"]
+    end
+    LRC["lrclib.net (HTTPS)"]
+
+    subgraph core["core/rust/src"]
+        W["worker.rs + media.rs<br/>track, clock, play/pause/seek"]
+        A["audio.rs<br/>Spotify volume slider"]
+        SL["spotify_lyrics.rs<br/>Spotify's lyrics page"]
+        L["lyrics.rs<br/>LRCLIB fallback"]
+        S["search.rs<br/>search and play"]
+        N["native.rs + size.rs<br/>window, glass, resize, hotkeys"]
+        M["main.rs<br/>event loop (the hub)"]
+        P["page.rs<br/>builds the WebView page"]
+    end
+
+    subgraph page["WebView2 page"]
+        H["host.js + host.css (core)"]
+        UI["ui/index.html, player.js, player.css (ui)"]
+    end
+
+    SMTC <--> W
+    SP <--> A
+    SP --> SL
+    SP <--> S
+    LRC --> L
+    KEYS --> N
+    W & A & SL & L & S & N --> M
+    M -- "deliver(event) and other calls" --> H
+    H -- "ipc.postMessage(text)" --> M
+    P --> page
+    H <--> UI
+```
+
+The rule that holds it together: **only [main.rs](rust/src/main.rs) touches the window and the page.** Every background thread sends an `Action` to the main event loop through a tao `EventLoopProxy`, and the event loop decides what to run in the page. The page talks back with plain text messages through `window.ipc.postMessage`.
+
+## Message flow in one paragraph
+
+A thread finishes some work (new song, new volume level, search results) and sends an `Action` to [main.rs](rust/src/main.rs). The event loop checks that the message belongs to the current page (the `epoch` number goes up every time the page is rebuilt, so late results from an old page are dropped), then calls a JavaScript function in the page, such as `deliver({...})`, `setSpotifyVolume(42)` or `searchResults({...})`. When someone presses a button, [host.js](rust/src/host.js) or [player.js](../ui/player.js) sends a text message like `volume:42`, `find:daft punk` or `{"type":"player_seek",...}`. [page.rs](rust/src/page.rs) turns that into `Action::Page`, and the big `match` in `main.rs` routes it to the right thread.
+
+## The parts
+
+### Event loop and window: the hub
+- **[main.rs](rust/src/main.rs)** creates the window, starts every thread, and holds the `Host` state: the WebView, the current track, the playback clock, lyrics state and layout. All page messages are routed in one `match` near the middle of `main()`. Hiding with Ctrl+Alt+H destroys the WebView to free memory, and showing it again builds a fresh page (`Host::show` / `Host::sleep`).
+- **[page.rs](rust/src/page.rs)** builds the page at compile time. It takes [ui/index.html](../ui/index.html), inlines [ui/player.css](../ui/player.css) + [host.css](rust/src/host.css) and [ui/player.js](../ui/player.js) + [host.js](rust/src/host.js) (in place of `preview.js`), adds a strict Content Security Policy and the waiting screen, and wires the IPC handler.
+
+### Media: track, clock and transport (SMTC)
+- **[worker.rs](rust/src/worker.rs)** is the playback thread. It polls once a second while the player is visible (faster right after a command, slower while waiting for Spotify) and stops when hidden.
+- **[media.rs](rust/src/media.rs)** reads Windows' media sessions, picks the one Spotify session, and turns it into contract events: `track_updated` (with album art as a data URL) and `timeline_tick`. It also runs play/pause, next, previous, seek, shuffle and repeat, and reports which controls Spotify allows (`setControls`).
+
+### Volume
+- **[audio.rs](rust/src/audio.rs)** finds Spotify's own volume slider through UI Automation and reads or sets it, so Waves and Spotify always show the same level. A drag sends many levels; the thread skips to the newest one so Spotify follows the thumb (PR 30). The page side (gliding, mute) is in [host.js](rust/src/host.js) (`setSpotifyVolume`, `glideVolume`).
+
+### Lyrics: two sources
+1. **Spotify mirror, first choice. [spotify_lyrics.rs](rust/src/spotify_lyrics.rs).** When lyrics open, a thread opens Spotify's lyrics page once and reads the lines plus the line Spotify highlights. Spotify gives no timestamps, so `Timing` in the same file records the playback position each time the highlight moves and turns that into normal `lyrics_updated` events. Closing lyrics in Spotify closes them in Waves. Needs Spotify open and not minimized.
+2. **LRCLIB, fallback. [lyrics.rs](rust/src/lyrics.rs).** When Spotify can't provide lyrics, **Load synced lyrics** sends title, artist, album and duration to `lrclib.net` over HTTPS, parses the LRC timestamps and sends `lyrics_updated`. While the Spotify mirror is active, LRCLIB results are ignored.
+
+The page side (asking permission, switching sources, showing the reason) is `wantSpotify` and `window.spotifyLyrics` in [host.js](rust/src/host.js).
+
+### Search through the Spotify app
+- **[search.rs](rust/src/search.rs)** has no Spotify login. It types the term into Spotify Desktop's own search box through UI Automation, reads the results page back, and presses Spotify's own Play button when you pick a result. If the button can't be reached it opens the item in Spotify instead. Every step hands keyboard focus back to the window that had it (the `Focus` guard). Only the newest search runs; plays are never dropped.
+- **[native.rs](rust/src/native.rs)** `open_spotify` handles the Open, Liked Songs and Playlists buttons with `spotify:` links.
+- The search panel in the page is in [host.js](rust/src/host.js) (`find:`, `play:`, `window.searchResults`).
+
+### Window, glass and resizing
+- **[native.rs](rust/src/native.rs)** holds the Windows-only pieces: single instance, rounded window region (8px, matched in [host.css](rust/src/host.css)), hiding the classic title bar, the glass blur behind the window (`backdrop`), global shortcuts (`hotkeys`) and `spotify:` links.
+- **[size.rs](rust/src/size.rs)** decides the window size. Height follows the page content (`height:` messages from host.js); width and extra lyrics height are the person's choice by dragging an edge, saved to `%APPDATA%\Waves\window.json`.
+
+### host.js and host.css: core's layer inside the page
+- **[host.js](rust/src/host.js)** replaces `ui/preview.js` in the real app. It measures the page and asks for a window size, starts drags and edge resizes, runs the search panel, volume slider, lyrics source switching, title scrolling, glass toggle and the Quit button, and defines the functions Rust calls (`deliver`, `notify`, `setControls`, `setSpotifyVolume`, `searchResults`, `spotifyLyrics`, `lyricError`, `resumeLyrics`, `refocusSearch`).
+- **[host.css](rust/src/host.css)** holds layout fixes that only matter inside the native window (box sizing, rounded corners, drag cursor). Visual design stays in [ui/player.css](../ui/player.css).
+
+### Tests and builds
+- **[ci.ps1](ci.ps1)** runs `cargo test`, a debug build, then **[smoke.ps1](rust/smoke.ps1)**, which launches `waves.exe --smoke`, runs **[layout-smoke.js](rust/src/layout-smoke.js)** inside the real page, and checks memory over four hide/restore cycles.
+- **[build.rs](rust/build.rs)** draws the app icon and embeds the version info and Windows manifest at build time. Dependencies are in **[Cargo.toml](rust/Cargo.toml)**.
+- The Windows release zip is built by [.github/workflows/windows.yml](../.github/workflows/windows.yml).
+
+## The bridge to ui/
+
+[docs/CONTRACT.md](../docs/CONTRACT.md) is the shared agreement between core and ui. Core sends its JSON events (`track_updated`, `timeline_tick`, `lyrics_updated`) into the page through `deliver(event)`, and [ui/player.js](../ui/player.js) sends player commands (`player_toggle_play`, `player_next`, `player_prev`, `player_seek`) back as JSON. Those shapes are checked by tests in `main.rs` and `media.rs`, and changing them needs both owners' approval in a separate PR.
+
+Everything else (volume, search, lyrics source, resizing, glass) is a plain text message between [host.js](rust/src/host.js) and `main.rs`, so it stays inside core and doesn't touch the contract.
+
+| Page sends | What core does |
+| --- | --- |
+| `ready` | Shows the window and starts media polling |
+| JSON `player_*` command | Play/pause, next, previous, seek through SMTC |
+| `shuffle`, `repeat` | Toggles them in Spotify |
+| `volume?`, `volume:<0-100>` | Reads or sets Spotify's volume slider |
+| `lyrics`, `lyrics:on`, `lyrics:off` | LRCLIB lookup, remembers whether lyrics are open |
+| `spotify-lyrics:on` / `off` | Starts or stops reading Spotify's lyrics page |
+| `find:<term>`, `play:<i>:<id>` | Searches Spotify, plays a result |
+| `spotify:<target>` | Opens Spotify at search, home, Liked Songs or library |
+| `backdrop:blur` / `none` | Turns the glass blur on or off |
+| `drag`, `resize:<edge>`, `height:<px>:<0/1>` | Moves, resizes and fits the window |
+| `close` | Saves the size and quits |
+
+## Performance, size and memory
+
+Numbers from the [Windows build on main](https://github.com/sneezyxl/waves-addon/actions/runs/50102440735) (after the resize PR) and the release downloads. The GitHub Windows machine has no Spotify, so these are the player with test data, not a live song.
+
+| What | Now | How it's kept small |
+| --- | --- | --- |
+| Download | About 400 KB zipped ([v0.1.0-alpha.2](https://github.com/sneezyxl/waves-addon/releases/tag/v0.1.0-alpha.2)) | Release builds optimize for size and strip symbols ([Cargo.toml](rust/Cargo.toml)); the page is compiled into the exe; Windows supplies WebView2 |
+| Memory, player showing | About 96 to 103 MB private memory for Waves plus its WebView2 processes (7 processes), of which Waves itself is about 4 MB | One small page, cover art capped at 2 MiB, unchanged covers skipped |
+| Memory, hidden (Ctrl+Alt+H) | About 4 MB, 1 process | Hiding destroys the WebView entirely (`Host::sleep` in [main.rs](rust/src/main.rs)) |
+| Leaks | Over four hide/show cycles the hidden baseline rose 3.9 to 4.5 MB and handles stayed flat (282 to 284) | Checked every build by [smoke.ps1](rust/smoke.ps1) |
+| CPU | Not measured yet | Media polls once a second only while visible; volume, lyrics and search threads sleep until asked; Spotify lyrics poll every 250 ms only while that pane is open |
+
+The project's targets in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#measurement) are under 120 MB total memory and under 1% CPU while active, so memory is inside the target. CPU and the effect on a game's frame time still need a measurement on a real PC with Spotify playing. To check memory yourself, follow "Check memory during playback" in [README.md](README.md#check-memory-during-playback).
+
+## What's new (Dec 17)
+
+- **Search inside Spotify, no login:** [PR 26](https://github.com/sneezyxl/waves-addon/pull/26), fixes in [PR 27](https://github.com/sneezyxl/waves-addon/pull/27). See [search.rs](rust/src/search.rs).
+- **Spotify's own lyrics in the Waves design, with line timing from the highlight:** [PR 29](https://github.com/sneezyxl/waves-addon/pull/29). See [spotify_lyrics.rs](rust/src/spotify_lyrics.rs).
+- **Smooth volume that drives Spotify's real slider, smooth mute:** [PR 30](https://github.com/sneezyxl/waves-addon/pull/30), [PR 32](https://github.com/sneezyxl/waves-addon/pull/32). See [audio.rs](rust/src/audio.rs).
+- **Glass blur and rounded corners:** [PR 31](https://github.com/sneezyxl/waves-addon/pull/31), [PR 35](https://github.com/sneezyxl/waves-addon/pull/35), [PR 37](https://github.com/sneezyxl/waves-addon/pull/37). See `backdrop` and `round` in [native.rs](rust/src/native.rs).
+- **Resize by dragging the edges:** [PR 34](https://github.com/sneezyxl/waves-addon/pull/34). See [size.rs](rust/src/size.rs).
+- **Long titles scroll instead of being cut off:** [PR 39](https://github.com/sneezyxl/waves-addon/pull/39). See `fitTitles` in [host.js](rust/src/host.js).
+- **Version info and a Windows manifest in Waves.exe**, to look less suspicious to antivirus: [PR 42](https://github.com/sneezyxl/waves-addon/pull/42). See [build.rs](rust/build.rs).
+- **Still open:** the draft proposal for word and syllable lyric timing in the contract, [PR 36](https://github.com/sneezyxl/waves-addon/pull/36), which needs both owners.
