@@ -24,19 +24,57 @@
   })
 
   // Measure content independently of the current viewport height to allow shrinking.
-  let lastHeight = 0
+  // The lyrics pane absorbs any height the person adds by resizing, so measure it at its
+  // base height and tell core whether there is a pane that can grow.
+  const lyricsPane = document.querySelector('#lyrics')
+  let lastLayout = '', extra = 0
   const measure = () => {
     const card = panel.hidden ? waiting : panel
     const content = panel.hidden ? document.querySelector('#quitWaiting') : document.querySelector('#player')
+    const grow = !panel.hidden && !lyricsPane.hidden && appearance.hidden
     const bottom = content.getBoundingClientRect().bottom - card.getBoundingClientRect().top
-    const height = Math.max(228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom)))
-    if (height !== lastHeight) {
-      lastHeight = height
-      send('height:' + height)
+    const height = Math.max(228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
+    fitLyrics(grow, height)
+    const layout = height + ':' + (grow ? 1 : 0)
+    if (layout !== lastLayout) {
+      lastLayout = layout
+      send('height:' + layout)
+    }
+  }
+  // Give the lyrics pane whatever room the window has beyond the measured content.
+  function fitLyrics(grow, natural) {
+    const next = grow ? Math.max(0, Math.floor(innerHeight - natural)) : 0
+    if (next !== extra) {
+      extra = next
+      document.documentElement.style.setProperty('--lyrics-extra', next + 'px')
     }
   }
   const observer = new ResizeObserver(measure)
   for (const el of [waiting, document.querySelector('#player'), appearance]) observer.observe(el)
+  addEventListener('resize', measure)
+
+  // The page covers the whole window, so Windows never sees the pointer on its border.
+  // Edge zones hand resizing to core, which runs the native sizing loop.
+  const EDGE = 6
+  function edgeAt(x, y) {
+    const tall = !panel.hidden && !lyricsPane.hidden && appearance.hidden
+    const v = !tall ? '' : y < EDGE ? 'n' : y >= innerHeight - EDGE ? 's' : ''
+    const h = x < EDGE ? 'w' : x >= innerWidth - EDGE ? 'e' : ''
+    return v + h
+  }
+  document.addEventListener('mousemove', event => {
+    const edge = event.buttons ? '' : edgeAt(event.clientX, event.clientY)
+    if (edge) document.documentElement.dataset.edge = edge
+    else delete document.documentElement.dataset.edge
+  })
+  document.addEventListener('mouseleave', () => { delete document.documentElement.dataset.edge })
+  document.addEventListener('mousedown', event => {
+    const edge = event.button === 0 && edgeAt(event.clientX, event.clientY)
+    if (!edge) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    send('resize:' + edge)
+  }, true)
   document.addEventListener('mousedown', event => {
     if (event.button === 0 && event.target.closest('header,#waiting') &&
         !event.target.closest('button,input')) send('drag')

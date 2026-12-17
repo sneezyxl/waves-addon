@@ -38,8 +38,10 @@ pub fn round(window: &Window) {
         return;
     };
     let size = window.inner_size();
-    // 20px corner radius. host.css rounds the page to the same radius.
-    let d = (40. * window.scale_factor()).round() as i32;
+    // 8px corner radius. host.css rounds the page to the same radius. Windows 10 draws the
+    // glass blur as a full rectangle that ignores this region, so a small radius keeps the
+    // square blur corner nearly invisible.
+    let d = (16. * window.scale_factor()).round() as i32;
     unsafe {
         let region = CreateRoundRectRgn(0, 0, size.width as i32 + 1, size.height as i32 + 1, d, d);
         // Windows owns the region only on success.
@@ -205,4 +207,12 @@ pub fn has_webview(window: &Window) -> bool {
     unsafe {
         !FindWindowExW(h.hwnd.get() as _, null_mut(), wide("WRY_WEBVIEW").as_ptr(), null()).is_null()
     }
+}
+
+// True while the primary mouse button is held, as during the native edge-sizing loop.
+pub fn left_button_down() -> bool {
+    let button = unsafe {
+        if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON }
+    };
+    unsafe { GetAsyncKeyState(button as i32) as u16 & 0x8000 != 0 }
 }
