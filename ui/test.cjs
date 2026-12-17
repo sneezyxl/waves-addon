@@ -79,6 +79,24 @@ function browserTest() {
     check(shuffle && repeat===2,'modes')
     get('#expand').click()
     check(get('#lyrics').hidden,'collapse')
+    const [now,all,music,podcasts,books] = get('#categories').children
+    const catalog = get('#catalog')
+    get('#play').click()
+    const before = ms
+    all.click()
+    check(catalog.children.length===8 && playing && get('#player').hidden,'browse all')
+    music.click()
+    check(catalog.children.length===4,'music')
+    podcasts.click()
+    check(catalog.children.length===2 && catalog.textContent.includes('Field Notes'),'podcasts')
+    now.click()
+    check(playing && ms===before && index===1 && catalog.hidden,'return without resetting')
+    books.click()
+    check(catalog.children.length===2,'audiobooks')
+    catalog.firstChild.click()
+    check(!get('#player').hidden && get('h1').textContent==='The Glass Sea' && playing,'select book')
+    get('#prev').click()
+    check(index===1,'previous after browsing')
     document.title='PASS'
   } catch (e) { document.title='FAIL '+e.message }
 }

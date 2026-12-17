@@ -5,6 +5,14 @@
 <title>Waves · Player preview</title>
 <link rel="stylesheet" href="player.css">
 <main>
+  <div id="categories" role="group" aria-label="Player views">
+    <button id="now" aria-current="page">Now Playing</button>
+    <button>All</button>
+    <button>Music</button>
+    <button>Podcasts</button>
+    <button>Audiobooks</button>
+  </div>
+  <div id="player">
   <header>
     <img alt="" width="88" height="88">
     <section>
@@ -47,6 +55,8 @@
       <label><input type="checkbox" value="chill">Chill Mix</label>
       <div><button type="button" value="cancel">Cancel</button><button value="done">Done</button></div>
   </form>
+  </div>
+  <div id="catalog" aria-label="Browse preview" role="group" hidden></div>
 </main>
 <script src="player.js"></script>
 <script src="preview.js"></script>

@@ -27,7 +27,7 @@ internal static class PlayerPage
             <style>
             """ + Asset("player.css") + """
             body { background:#101215; overflow:auto }
-            #save, .actions, #repeat, #shuffle, #library, #sound { display:none !important }
+            #categories, #catalog, #save, .actions, #repeat, #shuffle, #library, #sound { display:none !important }
             nav { max-width:212px }
             main[hidden], #waiting[hidden] { display:none }
             #waiting { color:#eff3ff; padding:24px; line-height:1.5 }

@@ -1,34 +1,33 @@
-# Waves backend · Windows probe
+# Waves for Windows
 
-@sneezyxl owns the native host, SMTC, timing and transport. This first milestone runs independently of the browser preview. No Spotify credentials, Discord, WoW or audio capture are required.
+## First launch
 
-## Build and test
+On Windows 10 (build 19041+) or 11 x64, extract the entire Waves Windows ZIP and open **Waves.exe**. No SDK, terminal, Spotify developer account or Discord connection is needed. The build is unsigned. The player uses the Microsoft Edge WebView2 Runtime and offers a Microsoft download link if it is missing.
 
-Use Windows 10 build 19041 or newer, the .NET 10 SDK and PowerShell 7. Run from core/. The first build restores the Windows targeting references.
+1. Start Waves and Spotify Desktop in either order. Play a song with a timeline. Waves connects automatically and waits if Spotify closes. A second launch leaves the existing window running.
+2. Drag the title bar to position the player. Use play/pause, previous, next and the seek bar. Spotify may reject unavailable commands.
+3. Press **Ctrl+Alt+W** to toggle click-through. Unlock before moving or closing. If another application owns the shortcut, Waves stays interactive. Close with the window's X.
+
+Only the local player is embedded. Library, categories, shuffle, repeat, volume and lyrics stay in the frontend preview until supported. The host samples SMTC once per second and after commands. It ignores other players, ambiguous sessions and unavailable timelines. Artwork uses bounded JPEG or PNG data with fallback colors. There is no in-game injection.
+
+## Development
+
+Use PowerShell 7, .NET 10 SDK, the WebView2 Runtime and a complete checkout containing the sibling ui/ and docs/ folders. Run from core/.
 
 ```powershell
 pwsh -File ./ci.ps1
-dotnet run -- --demo
-dotnet run -- --overlay
+dotnet run
+dotnet publish Waves.Core.csproj -c Release -r win-x64 --self-contained true -p:Portable=true -o ./bin/portable
 ```
 
-CI checks the playback clock, command parser and emitted JSON against [the contract](../docs/CONTRACT.md) without a live player. Demo prints one synthetic track and tick, then exits. For console-only live mode run `dotnet run` without arguments.
+CI compares JSON to [the contract](../docs/CONTRACT.md), checks the playback clock, command parser and artwork, then launches a synthetic WebView2 session. The smoke test exercises the real player bridge and reconnect path without commanding Spotify. The host embeds the existing UI assets at build time. Rebuild after frontend changes.
 
-## Live acceptance
+Diagnostic arguments for dotnet run are `-- --demo` for synthetic JSON, `-- --console` for live JSON lines on stdin/stdout and `-- --overlay` for the original diagnostic strip. Type quit to end either live diagnostic. For example, paste this line into console mode to control playback.
 
-1. Play a song in Spotify Desktop. Expect track_updated before timeline_tick in stdout. Diagnostics go to stderr. The optional top-right strip should stay click-through without taking focus. Ctrl+Alt+W toggles its visibility. Type quit in the console or use Ctrl+C to exit.
-2. Start a browser video. The target must remain Spotify. Paste one line at a time into the console to test actual playback commands. Use a song longer than 30 seconds for the seek.
-
-```jsonl
+```json
 {"type":"player_toggle_play","payload":{}}
-{"type":"player_seek","payload":{"positionMs":30000}}
-{"type":"player_next","payload":{}}
-{"type":"player_prev","payload":{}}
 ```
 
-3. Close Spotify while the browser plays. The strip should hide and commands should do nothing. Reopen Spotify and play a track. Expect a fresh ID.
-4. Verify focus and click-through over borderless WoW at 100%, 150% and 200% scaling. Record observations before accepting window compatibility.
+## Interactive acceptance
 
-## Limits
-
-The probe samples SMTC once a second and after commands. It requires one recognized Spotify session with a title and positive duration. An unchanged timestamp advances locally while playing. Identical consecutive title, artist and album values cannot yet distinguish separate recordings. Artwork is null. The contract has no disconnect message, so the probe hides the strip and stops ticks. Stdin and stdout are local test transports. The WebView bridge, artwork, lyrics, interactive window mode, audio ducking and DJ remain future work. No UI files are modified.
+Test Spotify closed at launch, a late start, a concurrent browser video, rapid skips, pause and seek, a second Waves launch, Spotify restart and a conflicting hotkey. Check focus and click-through over borderless WoW at 100%, 150% and 200% scaling. The test runner cannot establish those live behaviors. Identical title, artist and album values can still mask consecutive identical recordings.

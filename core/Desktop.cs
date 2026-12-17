@@ -159,6 +159,7 @@ internal sealed class Desktop : Form
 
     private async void OnCommand(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
+        if (smoke) Console.Error.WriteLine("Smoke source: " + args.Source + " payload: " + args.WebMessageAsJson);
         if (args.Source != "about:blank" || locked || busy) return;
         if (Command.Parse(args.WebMessageAsJson) is not Command command) return;
         if (smoke) { received = command.Type == "player_toggle_play"; return; }
@@ -200,6 +201,7 @@ internal sealed class Desktop : Form
                 if (await view.CoreWebView2.ExecuteScriptAsync(expression) == "true") return;
                 await Task.Delay(100);
             }
+            Console.Error.WriteLine(await view.CoreWebView2.ExecuteScriptAsync("document.body.innerText.slice(0,300)"));
             throw new InvalidDataException(expression);
         }
         await Expect("document.querySelector('main').hidden");
