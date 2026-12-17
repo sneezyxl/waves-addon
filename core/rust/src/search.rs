@@ -127,10 +127,14 @@ impl Spotify {
     }
 
     // Wait for an element while keeping focus where the person left it.
-    fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str, limit: Duration)
-        -> Option<IUIAutomationElement> {
+    fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str,
+        control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
         let root = self.root()?;
-        let cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
+        let mut cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
+        if let Some(control) = control {
+            let only = self.condition(UIA_ControlTypePropertyId, VARIANT::from(control.0))?;
+            cond = unsafe { self.client.CreateAndCondition(&cond, &only).ok()? };
+        }
         let end = Instant::now() + limit;
         loop {
             guard.restore();
@@ -155,10 +159,23 @@ impl Spotify {
 }
 
 // Keeps keyboard focus with the window that had it when Waves started a Spotify step.
-struct Focus { before: *mut core::ffi::c_void, spotify: u32 }
+struct Focus {
+    before: *mut core::ffi::c_void,
+    spotify: u32,
+    // Set when Waves itself had focus: its page needs keyboard focus back too.
+    waves: Option<Proxy>,
+}
+
+type Proxy = tao::event_loop::EventLoopProxy<crate::Action>;
 
 impl Focus {
-    fn new(spotify: u32) -> Focus { Focus { before: unsafe { GetForegroundWindow() }, spotify } }
+    fn new(spotify: u32, proxy: &Proxy) -> Focus {
+        let before = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(before, &mut pid) };
+        let waves = (pid == std::process::id()).then(|| proxy.clone());
+        Focus { before, spotify, waves }
+    }
 
     fn restore(&self) {
         if self.before.is_null() { return; }
@@ -169,7 +186,11 @@ impl Focus {
             let now = GetForegroundWindow();
             let mut pid = 0;
             GetWindowThreadProcessId(now, &mut pid);
-            if now != self.before && pid == self.spotify { SetForegroundWindow(self.before); }
+            if now != self.before && pid == self.spotify && SetForegroundWindow(self.before) != 0 {
+                // The top-level window is active again, but WebView2 keeps keyboard focus
+                // only if Waves hands it back to the page and its search box.
+                if let Some(proxy) = &self.waves { let _ = proxy.send_event(crate::Action::Refocus); }
+            }
         }
     }
 
@@ -292,12 +313,17 @@ fn failure(term: &str, text: &str) -> serde_json::Value {
     serde_json::json!({ "term": term, "error": text })
 }
 
-fn find(spotify: &Spotify, term: &str) -> Result<Vec<Item>, &'static str> {
+fn find(spotify: &Spotify, term: &str, proxy: &Proxy) -> Result<Vec<Item>, &'static str> {
     if unsafe { IsIconic(spotify.hwnd.0) } != 0 {
         return Err("Spotify is minimized. Restore its window and try again.");
     }
-    let field = spotify.search_box().ok_or("Spotify's search box was not found.")?;
-    let guard = Focus::new(spotify.pid);
+    let end = Instant::now() + Duration::from_secs(2);
+    let field = loop {
+        if let Some(field) = spotify.search_box() { break field; }
+        if Instant::now() >= end { return Err("Spotify is still starting. Try again in a moment."); }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let guard = Focus::new(spotify.pid, proxy);
     let result = (|| unsafe {
         let value = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .map_err(|_| "Spotify's search box was not found.")?;
@@ -307,26 +333,32 @@ fn find(spotify: &Spotify, term: &str) -> Result<Vec<Item>, &'static str> {
             if let Ok(menu) = field.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
                 let _ = menu.Expand();
             }
-            let Some(list) = spotify.wait_for(&guard, UIA_AutomationIdPropertyId, "search-dropdown", Duration::from_millis(1500))
+            let Some(list) = spotify.wait_for(&guard, UIA_AutomationIdPropertyId, "search-dropdown", None, Duration::from_millis(1500))
                 else { return Ok(Vec::new()) };
             return Ok(spotify.snapshot(&list).map(|s| parse(&s)).unwrap_or_default());
         }
         // The page keeps the previous results until this title appears.
-        let page = spotify.wait_for(&guard, UIA_NamePropertyId, &format!("Search for {term} | Spotify"), Duration::from_secs(4))
+        // The Document shares this name but also holds the Your Library sidebar, so only
+        // the Group of the results page counts.
+        let title = format!("Search for {term} | Spotify");
+        let page = spotify.wait_for(&guard, UIA_NamePropertyId, &title, Some(UIA_GroupControlTypeId), Duration::from_secs(4))
             .ok_or("Spotify did not return results in time.")?;
-        // Results render a moment after the title changes.
-        std::thread::sleep(Duration::from_millis(120));
-        guard.restore();
-        let snap = spotify.snapshot(&page).ok_or("Could not read Spotify's results.")?;
-        Ok(parse(&snap))
+        // Rows render a moment after the title changes, and elements can vanish mid-read.
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            guard.restore();
+            let items = spotify.snapshot(&page).map(|s| parse(&s)).unwrap_or_default();
+            if !items.is_empty() || Instant::now() >= end { return Ok(items); }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     })();
     guard.settle(Duration::from_millis(300));
     result
 }
 
-fn play(spotify: &Spotify, item: &Item) -> bool {
+fn play(spotify: &Spotify, item: &Item, proxy: &Proxy) -> bool {
     let Some(button) = &item.play else { return false };
-    let guard = Focus::new(spotify.pid);
+    let guard = Focus::new(spotify.pid, proxy);
     let ok = unsafe {
         button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
             .and_then(|p| p.Invoke()).is_ok()
@@ -365,13 +397,13 @@ pub fn start(proxy: tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSende
             if spotify.is_none() { spotify = client.as_ref().and_then(Spotify::find); }
             let out = match (job, &spotify) {
                 (Job::Find(n, term), None) => crate::Action::Search(n, failure(&term, "Open Spotify Desktop to search.")),
-                (Job::Find(n, term), Some(s)) => match find(s, &term) {
+                (Job::Find(n, term), Some(s)) => match find(s, &term, &proxy) {
                     Ok(items) => { let v = json(&term, term.is_empty(), &items); last = items; crate::Action::Search(n, v) }
                     Err(text) => { last.clear(); crate::Action::Search(n, failure(&term, text)) }
                 },
                 (Job::Play(n, i, id), s) => {
                     let item = last.get(i).filter(|it| it.id == id);
-                    let ok = matches!((s, item), (Some(s), Some(it)) if play(s, it));
+                    let ok = matches!((s, item), (Some(s), Some(it)) if play(s, it, &proxy));
                     // Fall back to opening the item in Spotify.
                     let uri = item.map(|it| format!("{}:{}", it.kind.name(), it.id));
                     crate::Action::Played(n, ok, uri)
