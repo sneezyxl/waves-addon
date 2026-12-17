@@ -51,7 +51,7 @@ header img, #placeholder { flex:none; width:clamp(48px,18vw,76px); height:auto; 
 header { gap:8px }
 header button { width:34px; height:34px }
 button:disabled { opacity:.38; cursor:default }
-#lyrics { height:176px; padding:10px 0; font-size:14px }
+#lyrics { height:calc(176px + var(--lyrics-extra,0px)); padding:10px 0; font-size:14px }
 #lyrics #fetchLyrics { width:auto; height:34px; padding:0 16px; border-radius:17px;
   color:var(--paper); background:var(--ink); margin:16px auto }
 #library #spotifySearch { margin-top:0; align-items:center }
@@ -83,3 +83,9 @@ main[data-theme=glass] #player { text-shadow:0 1px 4px #0009 }
 @keyframes wavesLyricsIn { from { opacity:0; transform:translateY(6px) } }
 #lyrics:not([hidden]) { animation:wavesLyricsIn .3s ease-out .12s both }
 @media (prefers-reduced-motion: reduce) { #lyrics:not([hidden]) { animation:none } }
+
+/* Resize zones along the window edges. Vertical zones only exist while lyrics can grow. */
+html[data-edge], html[data-edge] * { cursor:ew-resize !important }
+html:is([data-edge=n],[data-edge=s]), html:is([data-edge=n],[data-edge=s]) * { cursor:ns-resize !important }
+html:is([data-edge=nw],[data-edge=se]), html:is([data-edge=nw],[data-edge=se]) * { cursor:nwse-resize !important }
+html:is([data-edge=ne],[data-edge=sw]), html:is([data-edge=ne],[data-edge=sw]) * { cursor:nesw-resize !important }

@@ -5,6 +5,7 @@ mod lyrics;
 mod native;
 mod page;
 mod search;
+mod size;
 mod spotify_lyrics;
 mod worker;
 
@@ -58,6 +59,8 @@ struct Host {
     spotify_lines: spotify_lyrics::Timing,
     // Last known playback clock: position, playing, when it was received, duration.
     clock: (u64, bool, Instant, u64),
+    // Window size the page needs and the size the person chose by dragging an edge.
+    layout: size::Layout,
 }
 
 impl Host {
@@ -159,6 +162,8 @@ fn main() {
     if !smoke && !native::first_instance() {
         return;
     }
+    // The smoke test always starts from the default size and never writes preferences.
+    let chosen = if smoke { size::Chosen::default() } else { size::Chosen::load() };
     let events = EventLoopBuilder::<Action>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Waves")
@@ -166,14 +171,16 @@ fn main() {
             include_bytes!(concat!(env!("OUT_DIR"),"/waves.rgba")).to_vec(),32,32
         ).unwrap()))
         .with_transparent(true)
-        .with_inner_size(LogicalSize::new(390., 228.))
+        .with_inner_size(LogicalSize::new(chosen.width, 228.))
         .with_visible(false)
         .with_decorations(false)
         // tao keeps an invisible resize frame around undecorated windows with a shadow. The
         // rounded region starts at the window edge, so that frame showed as a light strip on
         // the left. Without the shadow the client area fills the whole window.
         .with_undecorated_shadow(false)
-        .with_resizable(false)
+        // Edges resize the window. Double-clicking the header must not maximize it.
+        .with_resizable(true)
+        .with_maximizable(false)
         .with_always_on_top(true)
         .build(&events)
         .unwrap();
@@ -200,6 +207,7 @@ fn main() {
         spotify_wanted: false,
         spotify_lines: Default::default(),
         clock: (0, false, Instant::now(), 0),
+        layout: size::Layout::new(chosen, !smoke),
     };
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
@@ -212,17 +220,26 @@ fn main() {
     events.run(move |event,_,flow| {
         match event {
             Event::WindowEvent {event:WindowEvent::CloseRequested,..} => {
+                app.layout.save_now();
                 *flow = ControlFlow::Exit;
                 return;
             }
-            Event::WindowEvent {event:WindowEvent::Resized(_),..} => {
+            Event::WindowEvent {event:WindowEvent::Resized(size),..} => {
                 native::round(&app.window);
                 if let Some(view)=&app.view {
                     let _=view.set_bounds(page::bounds(&app.window));
                 }
+                // Only a drag that started on an edge changes the size the person chose.
+                if app.layout.sizing && native::left_button_down() {
+                    app.layout.dragged(size, app.window.scale_factor());
+                } else {
+                    app.layout.sizing = false;
+                }
             }
-            Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => match msg.as_str() {
-                "close" => { *flow = ControlFlow::Exit; return; }
+            Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => {
+                if app.layout.sizing && !native::left_button_down() { app.layout.sizing = false; }
+                match msg.as_str() {
+                "close" => { app.layout.save_now(); *flow = ControlFlow::Exit; return; }
                 "shuffle" => app.command(Control::Shuffle),
                 "repeat" => app.command(Control::Repeat),
                 "volume?" if app.connected && !smoke => {
@@ -267,15 +284,18 @@ fn main() {
                 "backdrop:blur" => { native::backdrop(&app.window, true); }
                 "backdrop:none" => { native::backdrop(&app.window, false); }
                 "drag" => { let _ = app.window.drag_window(); }
+                s if s.starts_with("resize:") => {
+                    if let Some(edge) = size::edge(&s[7..]) {
+                        app.layout.sizing = app.window.drag_resize_window(edge).is_ok();
+                    }
+                }
                 s if s.starts_with("height:") => {
-                    if let Ok(height) = s[7..].parse::<u32>() {
+                    // height:<css px>:<1 when the lyrics pane can take extra height>
+                    let mut parts = s[7..].split(':');
+                    if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
+                        let grow = parts.next() == Some("1");
                         let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
-                        let scale = app.window.scale_factor() * zoom;
-                        let size = app.window.inner_size();
-                        let target = (height.clamp(228, 540) as f64 * scale).ceil() as u32;
-                        if size.height != target {
-                            app.window.set_inner_size(tao::dpi::PhysicalSize::new(size.width, target));
-                        }
+                        app.layout.fit(&app.window, height, grow, zoom);
                     }
                 }
                 "ready" if !app.ready => {
@@ -295,7 +315,7 @@ fn main() {
                         deadline = Some(Instant::now()+Duration::from_secs(5));
                     } else { app.command(c); }
                 }
-            },
+            }},
             Event::UserEvent(Action::Volume(n,level)) if n==app.epoch && app.connected => {
                 app.script(&format!("setSpotifyVolume({})",serde_json::json!(level)));
             }
@@ -378,7 +398,9 @@ fn main() {
             }
             phase += 1;
         }
-        *flow = deadline.or(app.idle).map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
+        app.layout.save_due();
+        let wake = [deadline, app.idle, app.layout.save_at].into_iter().flatten().min();
+        *flow = wake.map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
     });
 }
 
