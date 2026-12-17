@@ -12,7 +12,7 @@
       <div id="artist"></div>
       <div id="album"></div>
     </section>
-    <button id="save" aria-label="Save to Liked Songs or playlists" aria-haspopup="dialog">
+    <button id="save" aria-label="Save to Liked Songs or playlists" aria-expanded="false" aria-controls="library">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M7 12h10M12 7v10"/></svg>
     </button>
     <div class="actions">
@@ -39,16 +39,14 @@
     <input id="volume" type="range" min="0" max="100" value="70" aria-label="Preview volume">
     <output for="volume"></output>
   </div>
-  <dialog aria-labelledby="library-title">
-    <form method="dialog">
+  <form id="library" aria-labelledby="library-title" hidden>
       <strong id="library-title">Save to</strong>
       <small>Preview only · Saved on this device</small>
       <label><input type="checkbox" value="liked">Liked Songs</label>
       <label><input type="checkbox" value="raid">Raid Night</label>
       <label><input type="checkbox" value="chill">Chill Mix</label>
-      <div><button value="cancel">Cancel</button><button value="done">Done</button></div>
-    </form>
-  </dialog>
+      <div><button type="button" value="cancel">Cancel</button><button value="done">Done</button></div>
+  </form>
 </main>
 <script src="player.js"></script>
 <script src="preview.js"></script>

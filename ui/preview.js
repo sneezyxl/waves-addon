@@ -51,7 +51,7 @@ function tick() {
 }
 function loadTrack() {
   const track = tracks[index], verse = verses[index]
-  library.close()
+  setLibraryOpen(false)
   showSaved(track)
   receive({type:'track_updated',payload:track})
   const lines = verse.length ? Array.from({length:Math.ceil((track.durationMs-12000)/5000)},
@@ -119,7 +119,7 @@ mute.onclick = () => {
 updateVolume()
 
 // Preview library uses fixture IDs only. Core track IDs may change on replay.
-const library = document.querySelector('dialog')
+const library = document.querySelector('#library')
 const save = document.querySelector('#save')
 const choices = [...library.querySelectorAll('input')]
 const storageKey = 'waves.preview.library.v1'
@@ -137,13 +137,24 @@ function showSaved(track) {
   save.querySelector('path').setAttribute('d',active ? 'M5 12l5 5 9-10' : 'M7 12h10M12 7v10')
   save.title = save.ariaLabel = active ? 'Edit saved playlists and Liked Songs' : 'Save to Liked Songs or playlists'
 }
-save.onclick = () => {
-  showSaved(tracks[index])
-  document.querySelector('#library-title').textContent = 'Save “' + tracks[index].title + '” to'
-  library.showModal()
+function setLibraryOpen(open) {
+  library.hidden = !open
+  save.setAttribute('aria-expanded',String(open))
+  if (open) {
+    showSaved(tracks[index])
+    document.querySelector('#library-title').textContent = 'Save “' + tracks[index].title + '” to'
+    choices[0].focus({preventScroll:true})
+  } else if (library.contains(document.activeElement)) {
+    save.focus()
+  }
 }
-library.querySelector('form').onsubmit = event => {
-  if (event.submitter?.value !== 'done') return
+save.onclick = () => setLibraryOpen(library.hidden)
+library.querySelector('[value=cancel]').onclick = () => setLibraryOpen(false)
+library.onkeydown = event => {
+  if (event.key === 'Escape') setLibraryOpen(false)
+}
+library.onsubmit = event => {
+  event.preventDefault()
   const track = tracks[index]
   saved[track.trackId] = choices.filter(box => box.checked).map(box => box.value)
   try {
@@ -152,6 +163,7 @@ library.querySelector('form').onsubmit = event => {
     library.querySelector('small').textContent = 'Preview only · Saved for this session'
   }
   showSaved(track)
+  setLibraryOpen(false)
 }
 loadTrack()
 setInterval(() => {
