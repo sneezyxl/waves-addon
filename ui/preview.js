@@ -51,6 +51,8 @@ function tick() {
 }
 function loadTrack() {
   const track = tracks[index], verse = verses[index]
+  library.close()
+  showSaved(track)
   receive({type:'track_updated',payload:track})
   const lines = verse.length ? Array.from({length:Math.ceil((track.durationMs-12000)/5000)},
     (_,i) => ({startMs:12000+i*5000,text:verse[i%verse.length]})) : []
@@ -115,6 +117,42 @@ mute.onclick = () => {
   updateVolume()
 }
 updateVolume()
+
+// Preview library uses fixture IDs only. Core track IDs may change on replay.
+const library = document.querySelector('dialog')
+const save = document.querySelector('#save')
+const choices = [...library.querySelectorAll('input')]
+const storageKey = 'waves.preview.library.v1'
+let saved = {}
+try {
+  const data = JSON.parse(localStorage.getItem(storageKey))
+  if (data && typeof data === 'object') saved = data
+} catch { /* Storage may be unavailable in a local file preview. */ }
+
+function showSaved(track) {
+  const selected = saved[track.trackId]
+  for (const box of choices) box.checked = Array.isArray(selected) && selected.includes(box.value)
+  const active = choices.some(box => box.checked)
+  save.classList.toggle('saved',active)
+  save.querySelector('path').setAttribute('d',active ? 'M5 12l5 5 9-10' : 'M7 12h10M12 7v10')
+  save.title = save.ariaLabel = active ? 'Edit saved playlists and Liked Songs' : 'Save to Liked Songs or playlists'
+}
+save.onclick = () => {
+  showSaved(tracks[index])
+  document.querySelector('#library-title').textContent = 'Save “' + tracks[index].title + '” to'
+  library.showModal()
+}
+library.querySelector('form').onsubmit = event => {
+  if (event.submitter?.value !== 'done') return
+  const track = tracks[index]
+  saved[track.trackId] = choices.filter(box => box.checked).map(box => box.value)
+  try {
+    localStorage.setItem(storageKey,JSON.stringify(saved))
+  } catch {
+    library.querySelector('small').textContent = 'Preview only · Saved for this session'
+  }
+  showSaved(track)
+}
 loadTrack()
 setInterval(() => {
   if (!playing) return
