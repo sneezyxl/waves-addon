@@ -31,6 +31,16 @@ const tracks = [
   {trackId:'t3',title:'Midnight Ferry',artist:'North Pier',album:'Crossings',durationMs:243000,
     artworkUrl:landscape('#554880','#120e38','#dcd6ff')}
 ]
+for (const [category,title,artist,album,sky,sea] of [
+  ['Music','Sunbreak','Low Tide','Harbor','#efc15d','#673441'],
+  ['Podcasts','Field Notes','June Reed','The Sound of Rain','#72ac74','#143334'],
+  ['Podcasts','After Hours','Theo Grey','Night Trains','#bd71a3','#422750'],
+  ['Audiobooks','The Glass Sea','Eden Park','Chapter 1','#518cca','#142651'],
+  ['Audiobooks','Northbound','Lee Vale','Chapter 1','#e37c52','#502b22']
+]) {
+  tracks.push({trackId:title,category,title,artist,album,durationMs:category==='Music'?195000:1420000,
+    artworkUrl:landscape(sky,sea,'#fff2ce')})
+}
 const verses = [
   ['The tide rolls in','And the harbor lights glow','We count the waves','From the last train home','Salt on the windows','Blue on the line','I hear the water','Keeping time'],
   ['Gold on the rooftops','Embers in the bay','Hold the horizon','For one more day'], []
@@ -50,7 +60,11 @@ function tick() {
   receive({type:'timeline_tick',payload:{trackId:tracks[index].trackId,positionMs:ms,playing}})
 }
 function loadTrack() {
-  const track = tracks[index], verse = verses[index]
+  const track = tracks[index], verse = verses[index] ?? []
+  for (const card of catalog.children) {
+    if (card.dataset.id === track.trackId) card.setAttribute('aria-current','true')
+    else card.removeAttribute('aria-current')
+  }
   setLibraryOpen(false)
   showSaved(track)
   receive({type:'track_updated',payload:track})
@@ -164,6 +178,46 @@ library.onsubmit = event => {
   }
   showSaved(track)
   setLibraryOpen(false)
+}
+const categories = document.querySelector('#categories')
+const nowPlaying = document.querySelector('#now')
+const catalog = document.querySelector('#catalog')
+const player = document.querySelector('#player')
+for (const button of categories.children) {
+  button.onclick = () => {
+    categories.querySelector('[aria-current]').removeAttribute('aria-current')
+    button.setAttribute('aria-current','page')
+    player.hidden = button !== nowPlaying
+    catalog.hidden = button === nowPlaying
+    catalog.replaceChildren()
+    if (catalog.hidden) return
+    tracks.forEach((track,i) => {
+      if (button.textContent !== 'All' && button.textContent !== (track.category ?? 'Music')) return
+      const card = document.createElement('button')
+      card.dataset.id = track.trackId
+      if (i === index) card.setAttribute('aria-current','true')
+      const art = new Image()
+      art.alt = ''
+      art.src = track.artworkUrl
+      const title = document.createElement('span')
+      title.textContent = track.title
+      card.append(art,title)
+      card.onclick = () => {
+        nowPlaying.click()
+        nowPlaying.focus()
+        if (i !== index) {
+          historyStack.push(index)
+          index = i
+          ms = 0
+          loadTrack()
+        }
+        playing = true
+        last = performance.now()
+        tick()
+      }
+      catalog.append(card)
+    })
+  }
 }
 loadTrack()
 setInterval(() => {

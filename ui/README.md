@@ -3,6 +3,10 @@
 Open index.html in Edge. Press play to simulate playback and use the microphone
 to expand or collapse synced lyrics. Skip twice to try a track without lyrics.
 The preview uses original generated covers and sample text. It produces no audio.
+Browse All, Music, Podcasts or Audiobooks without stopping playback. Choose
+Now Playing to return or select a tile to play that sample. Browsing uses
+local fixtures because the IPC contract does not expose a Spotify catalog.
+
 Click the speaker to show the volume slider. Unmute restores the previous
 level. Volume is simulated until the IPC contract supports reading and
 setting Spotify volume.
