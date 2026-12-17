@@ -69,14 +69,14 @@ pub fn valid_term(term: &str) -> bool {
 
 const SEARCH_BOX: &[&str] = &["what do you want to play?", "what do you want to listen to?"];
 
-struct Spotify {
-    client: IUIAutomation,
-    hwnd: HWND,
-    pid: u32,
+pub(crate) struct Spotify {
+    pub(crate) client: IUIAutomation,
+    pub(crate) hwnd: HWND,
+    pub(crate) pid: u32,
 }
 
 impl Spotify {
-    fn find(client: &IUIAutomation) -> Option<Spotify> {
+    pub(crate) fn find(client: &IUIAutomation) -> Option<Spotify> {
         let class: Vec<u16> = "Chrome_WidgetWin_1".encode_utf16().chain(Some(0)).collect();
         let mut hwnd = null_mut();
         unsafe {
@@ -93,17 +93,17 @@ impl Spotify {
         None
     }
 
-    fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(self.hwnd.0, &mut pid) };
         pid == self.pid && unsafe { IsWindowVisible(self.hwnd.0) } != 0
     }
 
-    fn root(&self) -> Option<IUIAutomationElement> {
+    pub(crate) fn root(&self) -> Option<IUIAutomationElement> {
         unsafe { self.client.ElementFromHandle(self.hwnd).ok() }
     }
 
-    fn condition(&self, property: UIA_PROPERTY_ID, value: VARIANT) -> Option<IUIAutomationCondition> {
+    pub(crate) fn condition(&self, property: UIA_PROPERTY_ID, value: VARIANT) -> Option<IUIAutomationCondition> {
         unsafe { self.client.CreatePropertyCondition(property, &value).ok() }
     }
 
@@ -159,17 +159,17 @@ impl Spotify {
 }
 
 // Keeps keyboard focus with the window that had it when Waves started a Spotify step.
-struct Focus {
+pub(crate) struct Focus {
     before: *mut core::ffi::c_void,
     spotify: u32,
     // Set when Waves itself had focus: its page needs keyboard focus back too.
     waves: Option<Proxy>,
 }
 
-type Proxy = tao::event_loop::EventLoopProxy<crate::Action>;
+pub(crate) type Proxy = tao::event_loop::EventLoopProxy<crate::Action>;
 
 impl Focus {
-    fn new(spotify: u32, proxy: &Proxy) -> Focus {
+    pub(crate) fn new(spotify: u32, proxy: &Proxy) -> Focus {
         let before = unsafe { GetForegroundWindow() };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(before, &mut pid) };
@@ -177,7 +177,7 @@ impl Focus {
         Focus { before, spotify, waves }
     }
 
-    fn restore(&self) {
+    pub(crate) fn restore(&self) {
         if self.before.is_null() { return; }
         unsafe {
             let mut before = 0;
@@ -195,7 +195,7 @@ impl Focus {
     }
 
     // Spotify can take focus a little after the call that caused it.
-    fn settle(&self, time: Duration) {
+    pub(crate) fn settle(&self, time: Duration) {
         let end = Instant::now() + time;
         while Instant::now() < end {
             self.restore();

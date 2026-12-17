@@ -2,6 +2,7 @@
 mod media;
 mod audio;
 mod lyrics;
+mod mirror;
 mod native;
 mod page;
 mod search;
@@ -34,6 +35,7 @@ enum Action {
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
     Refocus,
+    Mirror(mirror::State),
 }
 
 struct Host {
@@ -50,6 +52,9 @@ struct Host {
     track: Option<(String,String)>,
     // Lyrics stay on across page rebuilds until the person turns them off.
     lyrics_on: bool,
+    // Live picture of Spotify's own lyrics page over the lyrics pane.
+    thumb: mirror::Thumb,
+    mirror_tx: Option<std::sync::mpsc::Sender<bool>>,
 }
 
 impl Host {
@@ -67,6 +72,7 @@ impl Host {
     }
 
     fn sleep(&mut self, manual: bool) {
+        self.mirror(None);
         self.window.set_visible(false);
         self.view.take();
         self.track = None;
@@ -81,6 +87,26 @@ impl Host {
             }
         } else if let Some(tx) = &self.tx {
             let _ = tx.send(Request::Visible(self.epoch, true));
+        }
+    }
+
+    // The page reports where the lyrics pane is, or None when it is closed.
+    fn mirror(&mut self, pane: Option<mirror::Rect>) {
+        let was = self.thumb.pane.is_some();
+        self.thumb.pane = pane;
+        if pane.is_none() { self.thumb.clear(); self.thumb.spotify = None; }
+        if was != pane.is_some() {
+            if let Some(tx) = &self.mirror_tx { let _ = tx.send(pane.is_some()); }
+        }
+        if pane.is_some() && self.thumb.spotify.is_some() { self.paint_mirror(); }
+    }
+
+    fn paint_mirror(&mut self) {
+        if self.thumb.apply(&self.window) {
+            if self.thumb.showing() { self.script("window.mirrorState?.(true)"); }
+        } else {
+            self.thumb.spotify = None;
+            self.script("window.mirrorState?.(false,'Windows could not mirror Spotify. Showing LRCLIB lyrics.')");
         }
     }
 
@@ -168,7 +194,10 @@ fn main() {
         idle: None,
         track: None,
         lyrics_on: false,
+        thumb: mirror::Thumb::default(),
+        mirror_tx: None,
     };
+    if !smoke { app.mirror_tx = Some(mirror::start(app.proxy.clone())); }
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
@@ -229,6 +258,10 @@ fn main() {
                 s if s.starts_with("spotify:") && !smoke => {
                     if !native::open_spotify(&s[8..]) { app.script("notify('Could not open Spotify')"); }
                 }
+                "mirror:off" => app.mirror(None),
+                s if s.starts_with("mirror:") && !smoke => {
+                    if let Some(pane) = mirror::parse_pane(&s[7..]) { app.mirror(Some(pane)); }
+                }
                 "drag" => { let _ = app.window.drag_window(); }
                 s if s.starts_with("height:") => {
                     if let Ok(height) = s[7..].parse::<u32>() {
@@ -272,6 +305,18 @@ fn main() {
             Event::UserEvent(Action::Search(n,result)) if n==app.epoch => {
                 app.script(&format!("window.searchResults?.({result})"));
             }
+            Event::UserEvent(Action::Mirror(state)) if app.thumb.pane.is_some() => match state {
+                mirror::State::On(src) => {
+                    let fresh = app.thumb.spotify.is_none();
+                    app.thumb.spotify = Some(src);
+                    if fresh || app.thumb.showing() { app.paint_mirror(); }
+                }
+                mirror::State::Off(why) => {
+                    app.thumb.spotify = None;
+                    app.thumb.clear();
+                    app.script(&format!("window.mirrorState?.(false,{})", serde_json::json!(why)));
+                }
+            },
             Event::UserEvent(Action::Refocus) => {
                 if let Some(view)=&app.view {
                     let _=view.focus();

@@ -322,5 +322,36 @@
       }
     }
   }
+
+  // Mirror Spotify Desktop's own lyrics page into the lyrics pane. Core draws a live
+  // picture of it over this box, so the page only reports where the box is. Waves' own
+  // LRCLIB lyrics stay underneath and show whenever the picture is unavailable.
+  let paneSent = '', mirrored = false, paneFrame = 0
+  function reportPane() {
+    cancelAnimationFrame(paneFrame)
+    paneFrame = requestAnimationFrame(() => {
+      let next = 'mirror:off'
+      if (!lyrics.hidden && !panel.hidden && appearance.hidden) {
+        const r = lyrics.getBoundingClientRect(), d = devicePixelRatio
+        if (r.width > 0 && r.height > 0) next = 'mirror:' + [r.left, r.top, r.width, r.height].map(n => Math.max(0, Math.round(n * d))).join(',')
+      }
+      if (next === paneSent) return
+      paneSent = next
+      if (next === 'mirror:off') mirrorState(false)
+      send(next)
+    })
+  }
+  function mirrorState(on, why) {
+    if (mirrored && !on && why && !lyrics.hidden) notify(why)
+    mirrored = on
+    lyrics.classList.toggle('mirrored', on)
+    lyrics.title = on ? "Live view of Spotify's lyrics" : why || ''
+  }
+  window.mirrorState = mirrorState
+  const paneWatch = new ResizeObserver(reportPane)
+  for (const el of [lyrics, panel]) paneWatch.observe(el)
+  new MutationObserver(reportPane).observe(panel, {attributes: true, attributeFilter: ['hidden'], subtree: true})
+  addEventListener('resize', reportPane)
+  reportPane()
   send('ready')
 })()
