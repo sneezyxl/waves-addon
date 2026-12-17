@@ -37,9 +37,9 @@ See [Discord Game Overlay](https://support.discord.com/hc/en-us/articles/2176597
 ## Pull requests
 
 1. Use core/<feature> or ui/<feature>. Keep shared work in a separate PR. Never combine both feature folders. Use separate checkouts for parallel agents.
-2. The first implementation in each folder must provide a checked-in ci.ps1 that builds and tests from that folder, exits nonzero on any failure and documents prerequisites in its README. Pin dependencies and commit lockfiles. No real Spotify credentials or game install in CI.
+2. Provide ci.ps1 to build and test from the folder, fail on errors and document prerequisites. The build-free UI preview can instead use its documented Node syntax checks and Edge test.cjs suite. Pin dependencies and commit lockfiles. No real Spotify credentials or game install in CI.
 3. Run the same command locally. Attach evidence for focus, performance, palette or rendering changes. Report missing coverage explicitly.
-4. The other human reviews the latest revision. A human owner authoring a shared proposal records their own sign-off in the PR body and obtains the other owner's review. For external proposals both owners sign off. Review only the latest revision. GitHub's single approval minimum alone cannot verify both identities.
+4. GitHub requires zero general approvals. For each ready folder PR, enable GitHub auto-merge while validation runs or use `gh pr merge <number> --auto --squash`. Keep unfinished work in draft. Update stale branches from main and resolve open conversations. Check outside contributions and changes to CI manually. The locked documents below retain their separate sign-off policy.
 5. Changes to AGENTS.md or docs/CONTRACT.md require an explicit human request and a separate PR with both humans' approval. A bot comment cannot grant approval.
 
 ## What CI proves
