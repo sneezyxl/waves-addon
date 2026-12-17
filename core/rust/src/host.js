@@ -67,19 +67,76 @@
     }
   }
 
-  // User-initiated Spotify handoffs. Never claim the account was modified.
-  save.title = save.ariaLabel = 'Search, save or browse in Spotify'
+  // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
+  // shows its results and presses Spotify's own Play buttons. No Web API login.
+  save.title = save.ariaLabel = 'Search Spotify'
   library.removeAttribute('aria-labelledby')
-  library.ariaLabel = 'Open in Spotify'
+  library.ariaLabel = 'Search Spotify'
   library.onsubmit = e => e.preventDefault()
-  library.innerHTML = '<div id="spotifySearch"><input aria-label="Search Spotify" maxlength="120" required><button type="button">Search</button></div>' +
-    '<div><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>' +
-    '<small>Opens Spotify. Save the song or add it to a playlist there.</small>'
-  const query = get('#spotifySearch input')
-  query.onkeydown = e => { if (e.key === 'Enter') get('#spotifySearch button').click() }
-  get('#spotifySearch button').onclick = e => {
+  library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search Spotify" placeholder="What do you want to play?" maxlength="120" autocomplete="off" spellcheck="false">' +
+    '<button type="button" id="openSearch" title="Open this search in Spotify">Open</button></div>' +
+    '<div id="results" role="list" aria-live="polite"></div>' +
+    '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>'
+  const query = get('#spotifySearch input'), results = get('#results')
+  const groups = [['track','Songs'],['artist','Artists'],['album','Albums'],['playlist','Playlists']]
+  let pending, shown = null
+  const term = () => query.value.trim()
+  function status(text) {
+    const p = document.createElement('p')
+    p.className = 'searchStatus'
+    p.textContent = text
+    results.replaceChildren(p)
+  }
+  function ask() {
+    clearTimeout(pending)
+    shown = null
+    status(term() ? 'Searching Spotify…' : 'Loading recent searches…')
+    send('find:' + term())
+  }
+  query.oninput = () => { clearTimeout(pending); pending = setTimeout(ask, 250) }
+  query.onkeydown = e => {
+    if (e.key !== 'Enter') return
     e.preventDefault()
-    if (query.value.trim()) send('spotify:search:' + query.value.trim())
+    const first = results.querySelector('.result')
+    if (first && shown === term()) first.click()
+    else if (term()) send('spotify:search:' + term())
+  }
+  get('#openSearch').onclick = () => send(term() ? 'spotify:search:' + term() : 'spotify:home')
+  window.searchResults = r => {
+    if (library.hidden || r.term !== term()) return
+    shown = r.term
+    if (r.error) return status(r.error)
+    if (!r.items.length) return status(r.recent ? 'No recent searches yet.' : 'No results in Spotify.')
+    const parts = []
+    if (r.recent) {
+      const h = document.createElement('strong')
+      h.textContent = 'Recent searches'
+      parts.push(h)
+    }
+    for (const [kind,label] of groups) {
+      const items = r.items.filter(item => item.kind === kind)
+      if (!items.length) continue
+      if (!r.recent) {
+        const h = document.createElement('strong')
+        h.textContent = label
+        parts.push(h)
+      }
+      for (const item of items) {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = 'result'
+        b.setAttribute('role','listitem')
+        const name = document.createElement('span')
+        name.textContent = item.name
+        const sub = document.createElement('small')
+        sub.textContent = item.sub || (r.recent ? label.slice(0,-1) : '')
+        b.append(name, sub)
+        b.title = 'Play ' + item.name
+        b.onclick = () => { send('play:' + item.i + ':' + item.id); notify('Playing ' + item.name) }
+        parts.push(b)
+      }
+    }
+    results.replaceChildren(...parts)
   }
   get('#browse').onclick = () => send('spotify:home')
   get('#liked').onclick = () => send('spotify:liked')
@@ -104,9 +161,13 @@
     library.hidden = !library.hidden
     save.setAttribute('aria-expanded',String(!library.hidden))
     if (!library.hidden) {
-      query.value = [current?.title,current?.artist].filter(Boolean).join(' ').slice(0,120)
+      query.focus()
       query.select()
-    } else if (!automatic) restoreLyrics()
+      ask()
+    } else {
+      clearTimeout(pending)
+      if (!automatic) restoreLyrics()
+    }
   }
   settings.addEventListener('click', () => {
     if (!appearance.hidden) closeExtras()

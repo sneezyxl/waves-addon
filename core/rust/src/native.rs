@@ -106,6 +106,10 @@ fn destination(action:&str) -> Option<String> {
         "library" => Some("spotify:collection:playlists".into()),
         "liked" => Some("spotify:collection:tracks".into()),
         "home" => Some("spotify:".into()),
+        _ if action.split_once(':').is_some_and(|(kind,id)|
+            matches!(kind,"track"|"artist"|"album"|"playlist") &&
+            !id.is_empty() && id.len()<=64 && id.bytes().all(|b|b.is_ascii_alphanumeric())) =>
+            Some(format!("spotify:{action}")),
         _ => {
             let term=action.strip_prefix("search:")?.trim();
             if term.is_empty() || term.len()>512 || term.chars().any(char::is_control) {return None;}
@@ -127,6 +131,9 @@ pub fn open_spotify(action:&str) -> bool {
 fn spotify_links_only() {
     assert!(destination("https://example.org").is_none());
     assert_eq!(destination("search:A & B").unwrap(),"spotify:search:A%20%26%20B");
+    assert_eq!(destination("track:4uLU6hMCjMI75M1A2tKUQC").unwrap(),"spotify:track:4uLU6hMCjMI75M1A2tKUQC");
+    assert!(destination("track:../x").is_none());
+    assert!(destination("user:abc").is_none());
 }
 
 // Smoke-test both sides of the Wry 0.53.5 container lifecycle.
