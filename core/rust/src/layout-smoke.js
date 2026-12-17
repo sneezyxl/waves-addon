@@ -16,24 +16,29 @@
     }
     return false
   }
+  // Name the failing step so the CI log says where the layout broke.
+  const fail = step => {
+    const card = get('main').getBoundingClientRect()
+    window.ipc.postMessage(`smoke-fail:${step}-w${innerWidth}-h${innerHeight}-card${Math.round(card.width)}x${Math.round(card.height)}at${Math.round(card.left)}`)
+  }
   const player = ['#settings', '#player > input', 'footer span:last-child', '#play', '#next']
-  if (get('h1').textContent !== 'Tides' || get('#play').title !== 'Pause' || !await fits(player)) return
+  if (get('h1').textContent !== 'Tides' || get('#play').title !== 'Pause' || !await fits(player)) return fail('step1')
   const baseline = innerHeight
   setControls({shuffle:true,repeat:1,volume:[64,false]})
-  if (get('#shuffle').disabled || !get('#repeat').classList.contains('one')) return
+  if (get('#shuffle').disabled || !get('#repeat').classList.contains('one')) return fail('step2')
   get('#expand').click()
-  if (!await fits(['#lyrics','#play']) || get('#lyrics p')?.textContent !== 'The tide rolls in') return
+  if (!await fits(['#lyrics','#play']) || get('#lyrics p')?.textContent !== 'The tide rolls in') return fail('step3')
   get('#speaker').click()
-  if (!await fits(['#volume','#mute']) || !get('#lyrics').hidden || get('#volume').value !== '64') return
+  if (!await fits(['#volume','#mute']) || !get('#lyrics').hidden || get('#volume').value !== '64') return fail('step4')
   get('#save').click()
-  if (!await fits(['#spotifySearch input','#liked','#lists']) || !get('#sound').hidden) return
+  if (!await fits(['#spotifySearch input','#liked','#lists']) || !get('#sound').hidden) return fail('step5')
   get('#save').click()
   const original = get('#themes [aria-pressed=true]')
   get('#settings').click()
   get('#themes [value=glass]').click()
-  if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return
+  if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return fail('step6')
   get('#themes [value=game]').click()
-  if (!await fits(['#opacity','#quitPlayer']) || !get('#scene-row').hidden) return
+  if (!await fits(['#opacity','#quitPlayer']) || !get('#scene-row').hidden) return fail('step7')
   original.click()
   get('#settings').click()
   if (await fits(player)) {
@@ -41,5 +46,6 @@
       if (Math.abs(innerHeight - baseline) <= 1) { get('#play').click(); return }
       await wait(50)
     }
-  }
+    fail('baseline')
+  } else fail('final')
 })()
