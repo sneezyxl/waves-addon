@@ -69,11 +69,11 @@
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.
-  save.title = save.ariaLabel = 'Search Spotify'
+  save.title = save.ariaLabel = 'Search'
   library.removeAttribute('aria-labelledby')
-  library.ariaLabel = 'Search Spotify'
+  library.ariaLabel = 'Search'
   library.onsubmit = e => e.preventDefault()
-  library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search Spotify" placeholder="What do you want to play?" maxlength="120" autocomplete="off" spellcheck="false">' +
+  library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search" placeholder="What do you want to play?" maxlength="120" autocomplete="off" spellcheck="false">' +
     '<button type="button" id="openSearch" title="Open this search in Spotify">Open</button></div>' +
     '<div id="results" role="list" aria-live="polite"></div>' +
     '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>'

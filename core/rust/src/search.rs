@@ -127,10 +127,14 @@ impl Spotify {
     }
 
     // Wait for an element while keeping focus where the person left it.
-    fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str, limit: Duration)
-        -> Option<IUIAutomationElement> {
+    fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str,
+        control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
         let root = self.root()?;
-        let cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
+        let mut cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
+        if let Some(control) = control {
+            let only = self.condition(UIA_ControlTypePropertyId, VARIANT::from(control.0))?;
+            cond = unsafe { self.client.CreateAndCondition(&cond, &only).ok()? };
+        }
         let end = Instant::now() + limit;
         loop {
             guard.restore();
@@ -296,7 +300,12 @@ fn find(spotify: &Spotify, term: &str) -> Result<Vec<Item>, &'static str> {
     if unsafe { IsIconic(spotify.hwnd.0) } != 0 {
         return Err("Spotify is minimized. Restore its window and try again.");
     }
-    let field = spotify.search_box().ok_or("Spotify's search box was not found.")?;
+    let end = Instant::now() + Duration::from_secs(2);
+    let field = loop {
+        if let Some(field) = spotify.search_box() { break field; }
+        if Instant::now() >= end { return Err("Spotify is still starting. Try again in a moment."); }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     let guard = Focus::new(spotify.pid);
     let result = (|| unsafe {
         let value = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -307,18 +316,24 @@ fn find(spotify: &Spotify, term: &str) -> Result<Vec<Item>, &'static str> {
             if let Ok(menu) = field.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
                 let _ = menu.Expand();
             }
-            let Some(list) = spotify.wait_for(&guard, UIA_AutomationIdPropertyId, "search-dropdown", Duration::from_millis(1500))
+            let Some(list) = spotify.wait_for(&guard, UIA_AutomationIdPropertyId, "search-dropdown", None, Duration::from_millis(1500))
                 else { return Ok(Vec::new()) };
             return Ok(spotify.snapshot(&list).map(|s| parse(&s)).unwrap_or_default());
         }
         // The page keeps the previous results until this title appears.
-        let page = spotify.wait_for(&guard, UIA_NamePropertyId, &format!("Search for {term} | Spotify"), Duration::from_secs(4))
+        // The Document shares this name but also holds the Your Library sidebar, so only
+        // the Group of the results page counts.
+        let title = format!("Search for {term} | Spotify");
+        let page = spotify.wait_for(&guard, UIA_NamePropertyId, &title, Some(UIA_GroupControlTypeId), Duration::from_secs(4))
             .ok_or("Spotify did not return results in time.")?;
-        // Results render a moment after the title changes.
-        std::thread::sleep(Duration::from_millis(120));
-        guard.restore();
-        let snap = spotify.snapshot(&page).ok_or("Could not read Spotify's results.")?;
-        Ok(parse(&snap))
+        // Rows render a moment after the title changes, and elements can vanish mid-read.
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            guard.restore();
+            let items = spotify.snapshot(&page).map(|s| parse(&s)).unwrap_or_default();
+            if !items.is_empty() || Instant::now() >= end { return Ok(items); }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     })();
     guard.settle(Duration::from_millis(300));
     result
