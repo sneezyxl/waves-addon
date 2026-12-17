@@ -18,3 +18,15 @@ try {
 } finally {
     Pop-Location
 }
+
+Push-Location "$PSScriptRoot/rust"
+try {
+    git ls-files .. | ForEach-Object { Write-Host "Tracked $_" }
+    cargo test --locked
+    if ($LASTEXITCODE) { throw 'Rust tests failed' }
+    cargo build --locked
+    if ($LASTEXITCODE) { throw 'Rust build failed' }
+    ./smoke.ps1 -Exe ./target/debug/waves.exe
+} finally {
+    Pop-Location
+}
