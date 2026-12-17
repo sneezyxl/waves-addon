@@ -41,6 +41,9 @@ enum Action {
     Dock(native::Placement),
 }
 
+// Waves sliding into its dock slot: from, to, when it started.
+type Glide = ((i32, i32), (i32, i32), Instant);
+
 struct Host {
     view: Option<WebView>,
     window: Window,
@@ -65,8 +68,7 @@ struct Host {
     layout: size::Layout,
     // Where the person docked Waves and the outline that goes with it.
     dock: dock::Dock,
-    // Waves sliding into its dock slot after being let go: from, to, started.
-    glide: Option<((i32, i32), (i32, i32), Instant)>,
+    glide: Option<Glide>,
 }
 
 impl Host {

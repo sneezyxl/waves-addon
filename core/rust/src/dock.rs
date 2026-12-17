@@ -77,10 +77,6 @@ fn place(axis: Axis, size: i32, area_lo: i32, area_hi: i32) -> i32 {
         }
 }
 
-fn flush(a: Axis) -> bool {
-    matches!(a, Axis::Start | Axis::End)
-}
-
 impl Anchor {
     pub fn of(window: Rect, work: Rect, monitor: (i32, i32)) -> Anchor {
         let near = |a: i32, b: i32| (a - b).abs() <= 1;
@@ -96,14 +92,6 @@ impl Anchor {
     /// Top-left for a window of this size. Waves always lands fully inside the work area.
     pub fn place(&self, width: i32, height: i32, work: Rect) -> (i32, i32) {
         (place(self.h, width, work.left, work.right), place(self.v, height, work.top, work.bottom))
-    }
-
-    pub fn kind(&self) -> &'static str {
-        match (flush(self.h), flush(self.v)) {
-            (true, true) => "corner",
-            (true, false) | (false, true) => "edge",
-            _ => "float",
-        }
     }
 }
 
@@ -372,16 +360,16 @@ mod tests {
     #[test]
     fn anchors_survive_a_new_screen() {
         let corner = Anchor::of(at(1520, 792), WORK, (0, 0));
-        assert_eq!((corner.h, corner.v, corner.kind()), (Axis::End, Axis::End, "corner"));
+        assert_eq!((corner.h, corner.v, Sides::of(&corner).kind()), (Axis::End, Axis::End, "corner"));
         // Taskbar moved, resolution changed and Waves got taller: still bottom-right.
         let small = Rect { left: 0, top: 40, right: 1280, bottom: 720 };
         assert_eq!(corner.place(400, 300, small), (880, 420));
 
         let middle = Anchor::of(at(760, 0), WORK, (0, 0));
-        assert_eq!((middle.h, middle.v, middle.kind()), (Axis::Center, Axis::Start, "edge"));
+        assert_eq!((middle.h, middle.v, Sides::of(&middle).kind()), (Axis::Center, Axis::Start, "edge"));
 
         let free = Anchor::of(at(760, 396), WORK, (0, 0));
-        assert_eq!(free.kind(), "float");
+        assert_eq!(Sides::of(&free).kind(), "float");
         assert_eq!(free.place(400, 240, WORK), (760, 396));
         // Dragged half off screen: brought back inside.
         let off = Anchor::of(at(1800, 500), WORK, (0, 0));
@@ -391,11 +379,11 @@ mod tests {
     #[test]
     fn outline_hugs_the_dock() {
         let a = |h, v| Sides::of(&Anchor { monitor: (0, 0), h, v });
-        assert_eq!(radii((a(Axis::End, Axis::End)), false), [28., 0., 0., 0.]);
-        assert_eq!(radii((a(Axis::Start, Axis::Start)), false), [0., 0., 28., 0.]);
-        assert_eq!(radii((a(Axis::Center, Axis::Start)), false), [0., 0., 16., 16.]);
-        assert_eq!(radii((a(Axis::Start, Axis::Start)), true), [0., 0., 8., 0.]);
-        assert_eq!(radii((a(Axis::Free(0.5), Axis::Free(0.5))), false), [8.; 4]);
+        assert_eq!(radii(a(Axis::End, Axis::End), false), [28., 0., 0., 0.]);
+        assert_eq!(radii(a(Axis::Start, Axis::Start), false), [0., 0., 28., 0.]);
+        assert_eq!(radii(a(Axis::Center, Axis::Start), false), [0., 0., 16., 16.]);
+        assert_eq!(radii(a(Axis::Start, Axis::Start), true), [0., 0., 8., 0.]);
+        assert_eq!(radii(a(Axis::Free(0.5), Axis::Free(0.5)), false), [8.; 4]);
         assert_eq!(radii(Sides::default(), false), [8.; 4]);
     }
 
