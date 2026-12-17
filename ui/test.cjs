@@ -38,6 +38,14 @@ function browserTest() {
     function currentLine() { return get('p[aria-current]').textContent }
     const openSave = () => get('#save').click()
     const liked = get('[value=liked]'), raid = get('[value=raid]')
+    const compactHeight = get('main').offsetHeight
+    openSave()
+    check(get('main').offsetHeight > compactHeight && !get('#library').hidden,'inline expansion')
+    get('#play').click()
+    check(playing && !get('#library').hidden,'play while choosing playlists')
+    get('#play').click()
+    openSave()
+    check(get('main').offsetHeight === compactHeight,'toggle closed')
     openSave()
     liked.click()
     raid.click()
@@ -49,7 +57,7 @@ function browserTest() {
     openSave()
     check(liked.checked && raid.checked,'cancel preserves both selections')
     get('#next').click()
-    check(!get('dialog').open && !liked.checked && !raid.checked,'isolated track selections')
+    check(get('#library').hidden && !liked.checked && !raid.checked,'isolated track selections')
     get('#prev').click()
     openSave()
     check(liked.checked && raid.checked,'saved on return')
