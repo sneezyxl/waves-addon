@@ -32,5 +32,15 @@ jobs:
                 pwsh -NoProfile -NonInteractive -File ./ci.ps1
                 if ($LASTEXITCODE -ne 0) { throw "$folder validation failed" }
               } finally { Pop-Location }
+            } elseif ($folder -eq 'ui' -and (Test-Path 'ui/test.cjs')) {
+              Push-Location ui
+              try {
+                node --check player.js
+                if ($LASTEXITCODE) { throw 'Invalid player.js' }
+                node --check preview.js
+                if ($LASTEXITCODE) { throw 'Invalid preview.js' }
+                node test.cjs
+                if ($LASTEXITCODE) { throw 'Player tests failed' }
+              } finally { Pop-Location }
             } else { Write-Host "$folder is documentation only. No application tests yet." }
           }

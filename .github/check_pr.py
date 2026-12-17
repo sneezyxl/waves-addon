@@ -48,6 +48,8 @@ def main():
         root = Path(folder)
         require((root / "README.md").is_file(), f"Missing {folder} README.")
         if any(p.is_file() and p.suffix.lower() != ".md" for p in root.rglob("*")):
+            if folder == "ui" and all((root / name).is_file() for name in ("player.js", "preview.js", "test.cjs")):
+                continue
             require((root / "ci.ps1").is_file(), f"Provide {folder}/ci.ps1 to build and test.")
     print("Scope, IPC inventory and folder checks passed.")
 
