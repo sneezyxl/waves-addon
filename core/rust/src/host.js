@@ -553,14 +553,5 @@
     }
   }
 
-  // Optional: step aside while a fullscreen game, video or presentation is in front.
-  const tuck = document.createElement('label')
-  tuck.id = 'tuck'
-  tuck.innerHTML = '<input type="checkbox"> Hide during fullscreen apps'
-  const tuckBox = tuck.querySelector('input')
-  // Core keeps the choice and sends it back on every page load.
-  window.setTuck = on => { tuckBox.checked = on }
-  tuckBox.onchange = () => send('tuck:' + (tuckBox.checked ? 'on' : 'off'))
-  appearance.insertBefore(tuck, quit)
   send('ready')
 })()

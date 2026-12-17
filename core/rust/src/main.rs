@@ -39,7 +39,6 @@ enum Action {
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
     Dock(native::Placement),
-    Fullscreen(bool),
 }
 
 // Waves sliding into its dock slot: from, to, when it started.
@@ -70,9 +69,6 @@ struct Host {
     // Where the person docked Waves and the outline that goes with it.
     dock: dock::Dock,
     glide: Option<Glide>,
-    // Hidden because a fullscreen app is in front (only when the person turned that on).
-    tucked: bool,
-    tuck_on: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Host {
@@ -248,10 +244,7 @@ fn main() {
         layout: size::Layout::new(chosen, !smoke),
         dock,
         glide: None,
-        tucked: false,
-        tuck_on: std::sync::Arc::new((!smoke && native::load_tuck()).into()),
     };
-    if !smoke { native::watch_fullscreen(app.proxy.clone(), app.tuck_on.clone()); }
     app.place();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
@@ -328,11 +321,6 @@ fn main() {
                 }
                 "spotify-lyrics:on" if !smoke => app.want_spotify(true),
                 "spotify-lyrics:off" => app.want_spotify(false),
-                "tuck:on" | "tuck:off" => {
-                    let on = msg == "tuck:on";
-                    app.tuck_on.store(on, std::sync::atomic::Ordering::Relaxed);
-                    if !smoke { native::save_tuck(on); }
-                }
                 "backdrop:blur" => { native::backdrop(&app.window, true); if app.dock.set_glass(true) { app.reshape(); } }
                 "backdrop:none" => { native::backdrop(&app.window, false); if app.dock.set_glass(false) { app.reshape(); } }
                 s if smoke && s.starts_with("smoke-fail:") => {
@@ -361,8 +349,6 @@ fn main() {
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.script(&app.dock.script());
-                    let tuck = app.tuck_on.load(std::sync::atomic::Ordering::Relaxed);
-                    app.script(&format!("window.setTuck?.({tuck})"));
                     app.window.set_visible(true);
                     if app.lyrics_on { app.script("window.resumeLyrics?.()"); }
                     if let Some(tx) = &app.tx {
@@ -457,18 +443,8 @@ fn main() {
                 }
             }
             Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.place(),
-            Event::UserEvent(Action::Fullscreen(busy)) => {
-                if busy && app.view.is_some() && app.ready && !app.tucked {
-                    app.tucked = true;
-                    app.window.set_visible(false);
-                } else if !busy && app.tucked {
-                    app.tucked = false;
-                    if app.view.is_some() { app.window.set_visible(true); }
-                }
-            }
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
-                app.tucked = false;
                 if app.view.is_some() { app.sleep(true); } else { app.show(); }
             }
             _ => {}

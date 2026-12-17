@@ -139,6 +139,3 @@ header section > .ticker:hover > .scroll { animation-play-state:paused }
 
 /* The settle pulse after docking scales toward the docked corner or edge. */
 main, #waiting { transform-origin:var(--waves-origin,center) }
-
-#tuck { display:flex; align-items:center; gap:10px; font-size:13px; margin-top:10px }
-#tuck input { appearance:auto; width:17px; height:17px; margin:0; accent-color:#299461 }
