@@ -269,7 +269,9 @@ fn main() {
                 }
                 // Only a drag that started on an edge changes the size the person chose.
                 if app.layout.sizing && native::left_button_down() {
-                    app.layout.dragged(size, app.window.scale_factor());
+                    if app.layout.dragged(size, app.window.scale_factor()) {
+                        app.script("window.growLyrics?.()");
+                    }
                 } else {
                     app.layout.sizing = false;
                 }
@@ -326,9 +328,13 @@ fn main() {
                     mark(&format!("fail{phase}-{name}"));
                 }
                 "drag" => { let _ = app.window.drag_window(); }
+                "resize-end" => {
+                    app.layout.sizing = false;
+                    app.layout.settle(&app.window);
+                }
                 s if s.starts_with("resize:") => {
                     if let Some(edge) = size::edge(&s[7..]) {
-                        app.layout.sizing = app.window.drag_resize_window(edge).is_ok();
+                        if app.window.drag_resize_window(edge).is_ok() { app.layout.start(); }
                     }
                 }
                 s if s.starts_with("height:") => {

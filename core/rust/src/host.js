@@ -47,8 +47,10 @@
     }
   }
   // Give the lyrics pane whatever room the window has beyond the measured content.
+  // The pane can also shrink to about 60 px before a drag closes it.
+  const MIN_EXTRA = -116, CLOSE_EXTRA = -100
   function fitLyrics(grow, natural) {
-    const next = grow ? Math.max(0, Math.floor(innerHeight - natural)) : 0
+    const next = grow ? Math.max(MIN_EXTRA, Math.floor(innerHeight - natural)) : 0
     if (next !== extra) {
       extra = next
       document.documentElement.style.setProperty('--lyrics-extra', next + 'px')
@@ -60,14 +62,26 @@
 
   // The page covers the whole window, so Windows never sees the pointer on its border.
   // Edge zones hand resizing to core, which runs the native sizing loop.
-  const EDGE = 6
+  // Corners use the whole 20 px rounded curve, since the window region cuts off a thin strip there.
+  // Top and bottom work while the player shows: dragging taller opens lyrics to fill the room.
+  const EDGE = 6, CORNER = 22
+  let resizing = false
   function edgeAt(x, y) {
-    const tall = !panel.hidden && !lyricsPane.hidden && appearance.hidden
-    const v = !tall ? '' : y < EDGE ? 'n' : y >= innerHeight - EDGE ? 's' : ''
-    const h = x < EDGE ? 'w' : x >= innerWidth - EDGE ? 'e' : ''
+    const tall = !panel.hidden && appearance.hidden
+    const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
+    const corner = tall && dx < CORNER && dy < CORNER
+    const v = !tall ? '' : (y < EDGE || corner && y < CORNER) ? 'n' :
+      (y >= innerHeight - EDGE || corner && y >= innerHeight - CORNER) ? 's' : ''
+    const h = (x < EDGE || corner && x < CORNER) ? 'w' : (x >= innerWidth - EDGE || corner && x >= innerWidth - CORNER) ? 'e' : ''
     return v + h
   }
   document.addEventListener('mousemove', event => {
+    if (resizing && !event.buttons) {
+      // The native sizing loop has ended. Dragged to the shortest size: close lyrics.
+      resizing = false
+      send('resize-end')
+      if (!lyricsPane.hidden && extra <= CLOSE_EXTRA) document.querySelector('#expand').click()
+    }
     const edge = event.buttons ? '' : edgeAt(event.clientX, event.clientY)
     if (edge) document.documentElement.dataset.edge = edge
     else delete document.documentElement.dataset.edge
@@ -78,6 +92,7 @@
     if (!edge) return
     event.preventDefault()
     event.stopImmediatePropagation()
+    resizing = true
     send('resize:' + edge)
   }, true)
   document.addEventListener('mousedown', event => {
@@ -363,6 +378,10 @@
     else if (!automatic) { active = false; send('lyrics:off') }
     updateClock()
   })
+  // Called by core when the person drags the window taller while lyrics are closed.
+  window.growLyrics = () => {
+    if (lyrics.hidden && !panel.hidden && appearance.hidden && current) expand.click()
+  }
   // Called by the host after the page is rebuilt (hide and restore, reconnect).
   window.resumeLyrics = () => { active = true; restoreLyrics() }
   window.deliver = event => {
