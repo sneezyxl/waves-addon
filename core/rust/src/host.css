@@ -29,11 +29,13 @@ main:has(#appearance:not([hidden])) header::before { content:"Appearance"; font-
 #themes button { padding:0 8px }
 #glass-options, #effects label { min-height:20px }
 #appearance { margin-top:14px }
-#quitWaiting, #quitPlayer {
+#quitWaiting, #quitPlayer, #lrclibTiming {
   font:600 13px "Segoe UI",sans-serif; width:auto; padding:0 12px;
   height:30px; border-radius:15px; margin:12px auto 0;
   background:color-mix(in srgb,currentColor 10%,transparent);
 }
+#lrclibTiming { display:block; margin-top:12px }
+#lrclibTiming[aria-pressed=true] { background:color-mix(in srgb,currentColor 22%,transparent) }
 #quitWaiting:hover, #quitPlayer:hover { background:#a52b35; color:white }
 #waiting { background:#101215; color:#eff3ff; line-height:1.45 }
 #waiting strong { display:block; font-size:19px; margin-bottom:8px }
