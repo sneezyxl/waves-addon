@@ -310,7 +310,8 @@ fn main() {
                 }
                 spotify_lyrics::State::Off(why) => {
                     app.spotify_lines.reset();
-                    app.script(&format!("window.spotifyLyrics?.(false,{})",serde_json::json!(why)));
+                    let closed=why==spotify_lyrics::CLOSED;
+                    app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
             },
             // LRCLIB is only the fallback while Spotify's own lyrics are showing.

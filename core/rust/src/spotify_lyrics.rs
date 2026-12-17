@@ -28,6 +28,10 @@ pub struct Page { pub lines: Vec<String>, pub current: Option<usize> }
 
 pub enum State { Lines(Page), Off(&'static str) }
 
+// The person closed lyrics in Spotify. Spotify is the main source, so Waves closes its
+// lyrics pane too instead of falling back to LRCLIB.
+pub const CLOSED: &str = "Lyrics were closed in Spotify.";
+
 // ---------- Main thread: turn highlight changes into line start times ----------
 
 #[derive(Default)]
@@ -242,7 +246,7 @@ fn step(reader: &mut Option<Reader>, client: &IUIAutomation, scanned: &mut Insta
         *scanned = Instant::now();
         match open_lyrics(&r.spotify, proxy, may_open) {
             LyricsPage::Open => {}
-            LyricsPage::Closed => { r.content = None; return State::Off("Lyrics are closed in Spotify. Showing LRCLIB lyrics.") }
+            LyricsPage::Closed => { r.content = None; return State::Off(CLOSED) }
             LyricsPage::Missing => { r.content = None; return State::Off("Spotify's lyrics are not available right now.") }
         }
         if !r.scan() { return State::Off("Spotify has no lyrics for this song.") }

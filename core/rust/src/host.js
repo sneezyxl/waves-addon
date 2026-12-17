@@ -334,7 +334,13 @@
     send(want ? 'spotify-lyrics:on' : 'spotify-lyrics:off')
     if (!want) spotify = false
   }
-  window.spotifyLyrics = (on, why) => {
+  window.spotifyLyrics = (on, why, closed) => {
+    // Spotify is the main source: lyrics closed there close here too.
+    if (closed) {
+      spotify = false
+      if (!lyrics.hidden) expand.click()
+      return
+    }
     if (on === spotify) return
     spotify = on
     if (on) { requested = true; return }
