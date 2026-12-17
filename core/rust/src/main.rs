@@ -16,6 +16,7 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::windows::WindowBuilderExtWindows,
     window::{Window, WindowBuilder},
 };
 use worker::Request;
@@ -32,6 +33,7 @@ enum Action {
     Lyrics(u64,String,Option<Vec<serde_json::Value>>),
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
+    Refocus,
 }
 
 struct Host {
@@ -140,6 +142,10 @@ fn main() {
         .with_inner_size(LogicalSize::new(390., 228.))
         .with_visible(false)
         .with_decorations(false)
+        // tao keeps an invisible resize frame around undecorated windows with a shadow. The
+        // rounded region starts at the window edge, so that frame showed as a light strip on
+        // the left. Without the shadow the client area fills the whole window.
+        .with_undecorated_shadow(false)
         .with_resizable(false)
         .with_always_on_top(true)
         .build(&events)
@@ -265,6 +271,12 @@ fn main() {
             }
             Event::UserEvent(Action::Search(n,result)) if n==app.epoch => {
                 app.script(&format!("window.searchResults?.({result})"));
+            }
+            Event::UserEvent(Action::Refocus) => {
+                if let Some(view)=&app.view {
+                    let _=view.focus();
+                    app.script("window.refocusSearch?.()");
+                }
             }
             Event::UserEvent(Action::Played(n,ok,uri)) if n==app.epoch => {
                 if !ok {
