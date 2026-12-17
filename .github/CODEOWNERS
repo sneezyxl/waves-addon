@@ -1,0 +1,7 @@
+# Replace placeholders with GitHub accounts that have write access.
+/core/ @BACKEND_GITHUB_HANDLE
+/ui/ @FRONTEND_GITHUB_HANDLE
+
+# Both humans must approve shared changes. CODEOWNERS alone accepts either.
+/docs/CONTRACT.md @BACKEND_GITHUB_HANDLE @FRONTEND_GITHUB_HANDLE
+/AGENTS.md @BACKEND_GITHUB_HANDLE @FRONTEND_GITHUB_HANDLE
