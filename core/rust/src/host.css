@@ -128,3 +128,17 @@ html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }
 html[data-layout=banner] nav #play { width:40px; height:40px }
 html[data-layout=banner] #player > input { position:absolute; left:0; right:0; bottom:-12px; margin:0; height:8px }
+
+/* Banner ticker: the text and a copy run left without stopping (host.js fitTitles). */
+html[data-layout=banner] header section > .ticker { text-overflow:clip;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 12px,#000 calc(100% - 18px),transparent) }
+header section > .ticker > .scroll { display:inline-block; animation:wavesTicker var(--ticker-time) linear 1.2s infinite }
+header section > .ticker > .scroll > .echo { padding-left:40px }
+header section > .ticker:hover > .scroll { animation-play-state:paused }
+@keyframes wavesTicker { to { transform:translateX(var(--ticker-shift)) } }
+
+/* The settle pulse after docking scales toward the docked corner or edge. */
+main, #waiting { transform-origin:var(--waves-origin,center) }
+
+#tuck { display:flex; align-items:center; gap:10px; font-size:13px; margin-top:10px }
+#tuck input { appearance:auto; width:17px; height:17px; margin:0; accent-color:#299461 }

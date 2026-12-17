@@ -330,6 +330,53 @@ fn spotify_links_only() {
     assert!(destination("user:abc").is_none());
 }
 
+/// While `on` is set, checks every 1.5 s whether a fullscreen game, video or presentation is
+/// in front, and reports changes. One documented shell call; nothing read from other apps.
+pub fn watch_fullscreen(proxy: EventLoopProxy<Action>, on: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    std::thread::spawn(move || {
+        let mut last = false;
+        loop {
+            let now = on.load(Relaxed) && fullscreen_in_front();
+            if now != last {
+                last = now;
+                if proxy.send_event(Action::Fullscreen(now)).is_err() {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    });
+}
+
+// The "Hide during fullscreen apps" choice: on while %APPDATA%\Waves\tuck exists.
+fn tuck_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Waves").join("tuck"))
+}
+
+pub fn load_tuck() -> bool {
+    tuck_path().is_some_and(|p| p.is_file())
+}
+
+pub fn save_tuck(on: bool) {
+    let Some(p) = tuck_path() else { return };
+    if on {
+        if let Some(dir) = p.parent() { let _ = std::fs::create_dir_all(dir); }
+        let _ = std::fs::write(p, "on");
+    } else {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn fullscreen_in_front() -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    let mut state = 0;
+    let ok = unsafe { SHQueryUserNotificationState(&mut state) } == 0;
+    ok && matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+}
+
 // Smoke-test both sides of the Wry 0.53.5 container lifecycle.
 pub fn has_webview(window: &Window) -> bool {
     let RawWindowHandle::Win32(h) = window.window_handle().unwrap().as_raw() else {
