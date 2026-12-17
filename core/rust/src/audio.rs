@@ -9,7 +9,7 @@ use windows::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsWindowVisible};
 
-fn is_spotify(pid:u32) -> bool {
+pub fn is_spotify(pid:u32) -> bool {
     unsafe {
         let Ok(process)=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid) else {return false};
         let mut buf=[0u16;1024];

@@ -4,6 +4,7 @@ mod audio;
 mod lyrics;
 mod native;
 mod page;
+mod search;
 mod worker;
 
 use media::{Control, Output};
@@ -29,6 +30,8 @@ enum Action {
     CanRestore,
     Volume(u64, Option<u8>),
     Lyrics(u64,String,Option<Vec<serde_json::Value>>),
+    Search(u64, serde_json::Value),
+    Played(u64, bool, Option<String>),
 }
 
 struct Host {
@@ -163,6 +166,7 @@ fn main() {
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
+    let search_tx=search::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
     let mut deadline = None;
@@ -200,6 +204,21 @@ fn main() {
                             app.script("lyricError('Busy. Reopen lyrics to retry.')");
                         }
                     } else { app.script("lyricError('Missing artist or title')"); }
+                }
+                s if s.starts_with("find:") && !smoke => {
+                    let term=s[5..].trim();
+                    if search::valid_term(term) && search_tx.try_send(search::Job::Find(n,term.to_owned())).is_err() {
+                        app.script("notify('Search busy. Keep typing.')");
+                    }
+                }
+                s if s.starts_with("play:") && !smoke => {
+                    if let Some((i,id))=s[5..].split_once(':') {
+                        if let Ok(i)=i.parse::<usize>() {
+                            if search_tx.try_send(search::Job::Play(n,i,id.to_owned())).is_err() {
+                                app.script("notify('Search busy. Try again.')");
+                            }
+                        }
+                    }
                 }
                 s if s.starts_with("spotify:") && !smoke => {
                     if !native::open_spotify(&s[8..]) { app.script("notify('Could not open Spotify')"); }
@@ -242,6 +261,16 @@ fn main() {
                 match lines {
                     Some(rows) => app.media(Output::Event(lyrics::event(&id,rows))),
                     None => app.script("lyricError('LRCLIB unavailable. Reopen lyrics to retry.')"),
+                }
+            }
+            Event::UserEvent(Action::Search(n,result)) if n==app.epoch => {
+                app.script(&format!("window.searchResults?.({result})"));
+            }
+            Event::UserEvent(Action::Played(n,ok,uri)) if n==app.epoch => {
+                if !ok {
+                    // Spotify's Play button was not reachable. Open the result instead.
+                    let opened=uri.is_some_and(|u| native::open_spotify(&u));
+                    app.script(if opened { "notify('Opened in Spotify')" } else { "notify('Could not play that. Search again.')" });
                 }
             }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
