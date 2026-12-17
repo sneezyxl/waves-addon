@@ -127,6 +127,9 @@ fn main() {
     let events = EventLoopBuilder::<Action>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Waves")
+        .with_window_icon(Some(tao::window::Icon::from_rgba(
+            include_bytes!(concat!(env!("OUT_DIR"),"/waves.rgba")).to_vec(),32,32
+        ).unwrap()))
         .with_transparent(true)
         .with_inner_size(LogicalSize::new(390., 228.))
         .with_visible(false)
@@ -201,14 +204,13 @@ fn main() {
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
-                        for v in fixtures().take(2) { app.media(Output::Event(v)); }
+                        for v in fixtures().take(3) { app.media(Output::Event(v)); }
                         app.script(include_str!("layout-smoke.js"));
                     }
                 }
                 _ => if let Some(c) = media::parse(&msg) {
                     if smoke && c == Control::Toggle {
-                        let label = if phase==0 { "visible" } else { "restored" };
-                        mark(label);
+                        mark(&format!("visible{phase}"));
                         deadline = Some(Instant::now()+Duration::from_secs(5));
                     } else { app.command(c); }
                 }
@@ -239,12 +241,12 @@ fn main() {
         if smoke && deadline.is_some_and(|at| Instant::now()>=at) {
             deadline = None;
             match phase {
-                0 => {
+                0 | 2 | 4 | 6 => {
                     app.sleep(true);
-                    mark("hidden");
+                    mark(&format!("hidden{phase}"));
                     deadline = Some(Instant::now()+Duration::from_secs(6));
                 }
-                1 => {
+                1 | 3 | 5 | 7 => {
                     // Exercise fractional rounding on restore, even on 100% CI desktops.
                     app.window.set_inner_size(LogicalSize::new(390. * 1.25, 228. * 1.25));
                     app.show();
