@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace Waves;
 
-internal sealed record Track(string Title, string Artist, string Album);
+internal sealed record Track(string Title, string Artist, string Album, string? Artwork = null);
 internal sealed record Sample(Track Track, long Duration, long Position, bool Playing,
     long Stamp, double Rate, double AgeMs);
 
@@ -22,15 +22,16 @@ internal sealed class Playback
 
     public IEnumerable<string> Update(Sample sample, long now)
     {
-        bool changed = last?.Track != sample.Track;
+        bool changed = last is null || last.Track.Title != sample.Track.Title ||
+            last.Track.Artist != sample.Track.Artist || last.Track.Album != sample.Track.Album;
         if (changed) id = Guid.NewGuid().ToString("N");
-        if (changed || last?.Duration != sample.Duration)
+        if (changed || last?.Duration != sample.Duration || last?.Track.Artwork != sample.Track.Artwork)
         {
             yield return JsonSerializer.Serialize(new {
                 type = "track_updated",
                 payload = new { trackId = id, title = sample.Track.Title,
                     artist = sample.Track.Artist, album = sample.Track.Album,
-                    durationMs = sample.Duration, artworkUrl = (string?)null }
+                    durationMs = sample.Duration, artworkUrl = sample.Track.Artwork }
             });
         }
 

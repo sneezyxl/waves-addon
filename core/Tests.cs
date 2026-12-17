@@ -57,6 +57,19 @@ internal static class Tests
         Check(Id(Read(sample with { Track = new Track("New", "", "") }, 305000)[0]) != Id(start[0]), "new track");
         clock.Reset();
         Check(Id(Read(sample, 306000)[0]) != Id(start[0]), "reconnect");
+        var art = Spotify.ArtworkUrl([255, 216, 255, 0]);
+        Check(art == "data:image/jpeg;base64,/9j/AA==", "jpeg");
+        Check(Spotify.ArtworkUrl([137,80,78,71,13,10,26,10])!.StartsWith("data:image/png;"), "png");
+        Check(Spotify.ArtworkUrl([60,115,118,103]) == null, "reject executable formats");
+        Check(Spotify.ArtworkUrl(new byte[2097153]) == null, "large cover");
+        var withArt = sample with { Track = sample.Track with { Artwork = art } };
+        var late = Read(withArt, 306500);
+        Check(late.Length == 2 && Position(late[1]) == 13000, "late cover preserves clock");
+        Check(late[0].GetProperty("payload").GetProperty("artworkUrl").GetString() == art, "art delivery");
+        Check(Read(withArt, 307000).Length == 1, "no duplicate art");
+        var page = PlayerPage.Build();
+        Check(page.Contains("window.chrome.webview.postMessage") && !page.Contains("preview.js"), "live bridge");
+        Check(page.Contains("default-src 'none'") && page.Contains("<main hidden>"), "safe startup");
         Console.WriteLine($"{count} backend checks passed");
         return 0;
     }
