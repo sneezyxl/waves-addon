@@ -482,6 +482,7 @@ fn main() {
                 app.dock.moving = false;
                 app.dock.preview = None;
                 app.settle();
+                app.script("window.dockLanded?.()");
             } else {
                 frame = Some(Instant::now() + Duration::from_millis(8));
             }

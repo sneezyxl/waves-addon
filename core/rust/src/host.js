@@ -429,22 +429,40 @@
   // rests, and glides back. It follows the window width, so text that fits stays still.
   const titleBox = get('header section')
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+  // In the banner, text that does not fit runs past like a news ticker instead: a second copy
+  // follows the first, so the loop never shows a gap.
+  const TICKER_GAP = 40
   function fitTitles() {
+    const banner = document.documentElement.dataset.layout === 'banner'
     for (const el of titleBox.children) {
       let text = el.querySelector(':scope > .scroll')
-      if (!text || text.textContent !== el.textContent) {
-        text = document.createElement('span')
-        text.className = 'scroll'
-        text.textContent = el.textContent
-        el.replaceChildren(text)
-      }
+      // player.js replaces the text on a new track, which removes our span.
+      const words = text ? el.dataset.text : el.textContent
+      text = document.createElement('span')
+      text.className = 'scroll'
+      text.textContent = el.dataset.text = words
+      el.replaceChildren(text)
+      el.classList.remove('long', 'ticker')
       if (!el.clientWidth) continue
       const overflow = el.scrollWidth - el.clientWidth
       const long = overflow > 1
-      if (long) el.title = text.textContent
+      if (long) el.title = words
       else el.removeAttribute('title')
-      el.classList.toggle('long', long && !reduced())
-      if (!long) continue
+      if (!long || reduced()) continue
+      if (banner) {
+        const shift = text.offsetWidth + TICKER_GAP
+        const echo = document.createElement('span')
+        echo.className = 'echo'
+        echo.setAttribute('aria-hidden', 'true')
+        echo.textContent = words
+        text.append(echo)
+        el.classList.add('ticker')
+        el.style.setProperty('--ticker-shift', -shift + 'px')
+        // About 45 px per second, slow enough to read.
+        el.style.setProperty('--ticker-time', (shift / 45).toFixed(1) + 's')
+        continue
+      }
+      el.classList.add('long')
       // Travel past the fade at the right edge so the last letters are clear.
       const shift = overflow + 18
       el.style.setProperty('--shift', -shift + 'px')
@@ -520,7 +538,20 @@
     const root = document.documentElement
     root.dataset.dock = kind
     flush = sides
+    // The settle pulse grows out of the corner or edge Waves is docked to.
+    const x = sides.includes('w') ? 'left' : sides.includes('e') ? 'right' : 'center'
+    const y = sides.includes('n') ? 'top' : sides.includes('s') ? 'bottom' : 'center'
+    root.style.setProperty('--waves-origin', x + ' ' + y)
     ;['tl', 'tr', 'br', 'bl'].forEach((c, i) => root.style.setProperty('--waves-r-' + c, radii[i] + 'px'))
   }
+  // Waves has slid into its dock slot: a short press-and-release, like a piece clicking in.
+  window.dockLanded = () => {
+    for (const card of [panel, waiting]) {
+      if (card.hidden || reduced()) continue
+      card.animate([{transform: 'scale(1)'}, {transform: 'scale(.965)', offset: .35}, {transform: 'scale(1.006)', offset: .75}, {transform: 'scale(1)'}],
+        {duration: 260, easing: 'ease-out'})
+    }
+  }
+
   send('ready')
 })()
