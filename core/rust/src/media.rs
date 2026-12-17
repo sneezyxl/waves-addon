@@ -73,8 +73,6 @@ pub enum Control {
     Jump(i64),
     Shuffle,
     Repeat,
-    Volume(u8),
-    Mute,
 }
 
 pub fn parse(input: &str) -> Option<Control> {
@@ -199,8 +197,6 @@ impl Player {
                         })?.get(),
                         None => Ok(false),
                     },
-                    Control::Volume(n) => crate::audio::change(Some(n)),
-                    Control::Mute => crate::audio::change(None),
                     Control::Toggle => s.TryTogglePlayPauseAsync()?.get(),
                     Control::Next => s.TrySkipNextAsync()?.get(),
                     Control::Prev => s.TrySkipPreviousAsync()?.get(),
@@ -235,7 +231,7 @@ impl Player {
                 emit(Output::Event(track(&id, &key.1, &key.2, &key.3, duration, url)));
             }
         }
-        let state=json!({"shuffle":shuffle,"repeat":repeat.map(|v|v.0),"volume":crate::audio::read()});
+        let state=json!({"shuffle":shuffle,"repeat":repeat.map(|v|v.0)});
         if self.last_controls.as_ref()!=Some(&state) || command.is_some() || changed {
             self.last_controls=Some(state.clone());
             emit(Output::Controls(state));

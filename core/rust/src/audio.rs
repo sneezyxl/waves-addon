@@ -1,10 +1,13 @@
+use std::{ptr::null_mut, sync::mpsc::{sync_channel, SyncSender}};
 use windows::{
-    core::{Interface, PWSTR, Result},
-    Win32::{Foundation::CloseHandle, Media::Audio::*, System::{
-        Com::{CoCreateInstance, CLSCTX_ALL},
+    core::{PWSTR, VARIANT},
+    Win32::{Foundation::{CloseHandle, HWND}, UI::Accessibility::*, System::{
+        Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
         Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION},
     }},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsWindowVisible};
 
 fn is_spotify(pid:u32) -> bool {
     unsafe {
@@ -18,39 +21,112 @@ fn is_spotify(pid:u32) -> bool {
     }
 }
 
-// Fail closed on ambiguity. Never touch the device's master volume.
-pub fn session() -> Result<Option<ISimpleAudioVolume>> {
+
+// Only named volume controls. Never infer volume from the order of sliders:
+// the other range in Spotify is often the seek bar.
+fn volume_name(name: &str, id: &str) -> bool {
+    matches!(id, "volume-bar" | "volume-slider") ||
+        matches!(name.trim().to_lowercase().as_str(),
+        "volume" | "volume level" | "change volume" | "volume slider" |
+        "adjust volume" | "player volume" | "volume control" | "volumen" |
+        "cambiar volumen" | "lautstärke" | "громкость" | "изменить громкость")
+}
+
+fn scale(max:f64, value:f64) -> Option<u8> {
+    if !matches!(max, 1.0 | 100.0) || !(0.0..=max).contains(&value) {
+        return None;
+    }
+    Some((value * 100.0 / max).round() as u8)
+}
+
+struct Slider {
+    pid:u32,
+    hwnd:HWND,
+    range:IUIAutomationRangeValuePattern,
+}
+impl Slider {
+    fn access(&self, target:Option<u8>) -> Option<u8> {
+        unsafe {
+            let mut pid=0;
+            GetWindowThreadProcessId(self.hwnd.0, &mut pid);
+            if pid!=self.pid || !is_spotify(pid) || self.range.CurrentIsReadOnly().ok()?.as_bool()
+                || self.range.CurrentMinimum().ok()? != 0.0 { return None; }
+            let max=self.range.CurrentMaximum().ok()?;
+            let level=scale(max,self.range.CurrentValue().ok()?)?;
+            if let Some(percent)=target {
+                if percent>100 {return None;}
+                self.range.SetValue(max * f64::from(percent) / 100.0).ok()?;
+                // Report the provider's value. The next read catches async changes.
+                return scale(max,self.range.CurrentValue().ok()?);
+            }
+            Some(level)
+        }
+    }
+}
+
+fn find() -> Option<Slider> {
     unsafe {
-        let enumerator:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL)?;
-        let device=enumerator.GetDefaultAudioEndpoint(eRender,eMultimedia)?;
-        let manager:IAudioSessionManager2=device.Activate(CLSCTX_ALL,None)?;
-        let sessions=manager.GetSessionEnumerator()?;
+        let client:IUIAutomation=CoCreateInstance(&CUIAutomation,None,CLSCTX_INPROC_SERVER).ok()?;
+        let only_sliders=client.CreatePropertyCondition(UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_SliderControlTypeId.0)).ok()?;
+        let class:Vec<u16>="Chrome_WidgetWin_1".encode_utf16().chain(Some(0)).collect();
+        let mut hwnd=null_mut();
         let mut selected=None;
-        for i in 0..sessions.GetCount()? {
-            let Ok(ctrl)=sessions.GetSession(i) else {continue};
-            let Ok(detail)=ctrl.cast::<IAudioSessionControl2>() else {continue};
-            if detail.GetState()?==AudioSessionStateExpired || !is_spotify(detail.GetProcessId()?) { continue; }
-            if selected.is_some() { return Ok(None); }
-            selected=Some(ctrl.cast::<ISimpleAudioVolume>()?);
+        for _ in 0..256 {
+            hwnd=FindWindowExW(null_mut(),hwnd,class.as_ptr(),std::ptr::null());
+            if hwnd.is_null() { return selected; }
+            let mut pid=0;
+            GetWindowThreadProcessId(hwnd,&mut pid);
+            if IsWindowVisible(hwnd)==0 || !is_spotify(pid) { continue; }
+            let Ok(root)=client.ElementFromHandle(HWND(hwnd)) else {continue};
+            let Ok(items)=root.FindAll(TreeScope_Descendants,&only_sliders) else {continue};
+            for i in 0..items.Length().ok()? {
+                let element=items.GetElement(i).ok()?;
+                let name=element.CurrentName().unwrap_or_default().to_string();
+                let id=element.CurrentAutomationId().unwrap_or_default().to_string();
+                if !volume_name(&name,&id) || !element.CurrentIsEnabled().ok()?.as_bool() {continue;}
+                let Ok(range)=element.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
+                    else {continue};
+                if selected.is_some() {return None;}
+                selected=Some(Slider {pid, hwnd:HWND(hwnd),range});
+            }
         }
-        Ok(selected)
+        None
     }
 }
 
-pub fn change(level:Option<u8>) -> Result<bool> {
-    let Some(s)=session()? else {return Ok(false)};
-    unsafe {
-        if let Some(n)=level {
-            s.SetMasterVolume(n.min(100) as f32/100.,std::ptr::null())?;
-            if n>0 { s.SetMute(false,std::ptr::null())?; }
-        } else {
-            s.SetMute(!s.GetMute()?.as_bool(),std::ptr::null())?;
+// Run potentially slow accessibility calls off the playback and renderer threads.
+// No background inspection when the volume panel is closed.
+pub fn start(proxy:tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSender<(u64,Option<u8>)> {
+    let (tx,rx)=sync_channel::<(u64,Option<u8>)>(2);
+    std::thread::spawn(move || {
+        let initialized=unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+        let mut slider:Option<Slider>=None;
+        let mut epoch=0;
+        loop {
+            let (n,target)=match rx.recv_timeout(std::time::Duration::from_secs(4)) {
+                Ok(job)=>job,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{slider=None; continue;}
+                Err(_)=>break,
+            };
+            if epoch!=n {slider=None; epoch=n;}
+            if initialized && slider.is_none() {slider=find();}
+            let value=slider.as_ref().and_then(|s|s.access(target));
+            if value.is_none() {slider=None;}
+            if proxy.send_event(crate::Action::Volume(n,value)).is_err(){break;}
         }
-    }
-    Ok(true)
+    });
+    tx
 }
 
-pub fn read() -> Option<(u8,bool)> {
-    let s=session().ok()??;
-    unsafe { Some(((s.GetMasterVolume().ok()?*100.).round() as u8,s.GetMute().ok()?.as_bool())) }
+#[test]
+fn reject_unrelated_or_invalid_ranges() {
+    assert!(!volume_name("Seek", "progress-bar"));
+    assert!(!volume_name("", ""));
+    assert!(volume_name("Change volume", ""));
+    assert_eq!(scale(1.0,0.25),Some(25));
+    assert_eq!(scale(100.0,25.0),Some(25));
+    assert_eq!(scale(100.0,f64::NAN),None);
+    assert_eq!(scale(0.0,0.0),None);
+    assert_eq!(scale(300.0,10.0),None);
 }

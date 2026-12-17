@@ -27,6 +27,7 @@ enum Action {
     ClickThrough,
     Hide,
     CanRestore,
+    Volume(u64, Option<u8>),
     Lyrics(u64,String,Option<Vec<serde_json::Value>>),
 }
 
@@ -42,6 +43,8 @@ struct Host {
     connected: bool,
     idle: Option<Instant>,
     track: Option<(String,String)>,
+    // Lyrics stay on across page rebuilds until the person turns them off.
+    lyrics_on: bool,
 }
 
 impl Host {
@@ -155,8 +158,10 @@ fn main() {
         connected: false,
         idle: None,
         track: None,
+        lyrics_on: false,
     };
     app.show();
+    let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
@@ -177,10 +182,18 @@ fn main() {
                 "close" => { *flow = ControlFlow::Exit; return; }
                 "shuffle" => app.command(Control::Shuffle),
                 "repeat" => app.command(Control::Repeat),
-                "mute" => app.command(Control::Mute),
-                s if s.starts_with("volume:") => {
-                    if let Ok(n @ 0..=100)=s[7..].parse::<u8>() { app.command(Control::Volume(n)); }
+                "volume?" if app.connected && !smoke => {
+                    let _ = volume_tx.try_send((n,None));
                 }
+                s if app.connected && !smoke && s.starts_with("volume:") => {
+                    if let Ok(level @ 0..=100)=s[7..].parse::<u8>() {
+                        if volume_tx.try_send((n,Some(level))).is_err() {
+                            app.script("notify('Volume busy. Try again.')");
+                        }
+                    }
+                }
+                "lyrics:on" => app.lyrics_on = true,
+                "lyrics:off" => app.lyrics_on = false,
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
@@ -206,6 +219,7 @@ fn main() {
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.window.set_visible(true);
+                    if app.lyrics_on { app.script("window.resumeLyrics?.()"); }
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
@@ -220,6 +234,9 @@ fn main() {
                     } else { app.command(c); }
                 }
             },
+            Event::UserEvent(Action::Volume(n,level)) if n==app.epoch && app.connected => {
+                app.script(&format!("setSpotifyVolume({})",serde_json::json!(level)));
+            }
             Event::UserEvent(Action::Lyrics(n,id,lines)) if n==app.epoch && app.ready &&
                 app.track.as_ref().is_some_and(|(current,_)| *current==id) => {
                 match lines {
