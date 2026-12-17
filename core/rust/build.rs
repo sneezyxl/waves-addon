@@ -61,7 +61,7 @@ fn resources()->String {
     let mut rc=String::from("1 ICON \"waves.ico\"\r\n1 24 \"waves.manifest\"\r\n");
     rc+=&format!("1 VERSIONINFO\r\nFILEVERSION {n}\r\nPRODUCTVERSION {n}\r\nFILEOS 0x40004\r\nFILETYPE 0x1\r\nBEGIN\r\n");
     rc+="    BLOCK \"StringFileInfo\"\r\n    BEGIN\r\n        BLOCK \"040904B0\"\r\n        BEGIN\r\n";
-    for (k,v) in [("CompanyName","sneezyxl"),("FileDescription","Waves mini player for Spotify"),
+    for (k,v) in [("CompanyName","sneezyxl and rdzaugie"),("FileDescription","Waves mini player for Spotify"),
         ("FileVersion",version.as_str()),("InternalName","waves"),("OriginalFilename","Waves.exe"),
         ("ProductName","Waves"),("ProductVersion",version.as_str()),
         ("LegalCopyright","Open source, github.com/sneezyxl/waves-addon")] { rc+=&text(k,v); }
