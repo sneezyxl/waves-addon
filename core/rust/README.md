@@ -1,6 +1,6 @@
 # Waves for Windows
 
-Extract the ZIP and open Waves.exe on Windows 10 (19041+) or 11 x64 with the Microsoft Edge WebView2 Runtime. The build is unsigned. Play a song in Spotify Desktop. Waves waits for one Spotify session with a title and timeline. No login to Waves, developer keys or game injection.
+Extract the ZIP and open Waves.exe on Windows 10 (19041+) or 11 x64 with the Microsoft Edge WebView2 Runtime. The build is unsigned. Play a song in Spotify Desktop. Waves waits for one Spotify session with a title and timeline. No Waves account, GitHub account or developer keys are needed.
 
 Drag the header or waiting screen. Open the gear menu and select Quit Waves, or press Alt+F4 when focused. The waiting screen has its own Quit Waves button. The player is borderless and always on top. Shortcuts are global. Waves reports conflicts instead of overriding other apps.
 
@@ -12,7 +12,15 @@ Drag the header or waiting screen. Open the gear menu and select Quit Waves, or 
 | Left / Right | Previous / next |
 | Down / Up | Seek back / forward ten seconds |
 
-Use the slider for absolute seek. Spotify can reject controls. This build does not implement queue browsing, library changes, shuffle, repeat, volume, lyrics, DJ or Discord.
+## Using the overlay
+
+- Drag the progress bar to seek. Shuffle and repeat light up when Spotify reports support through Windows media controls. A dimmed button means the session did not expose that operation.
+- The speaker opens the Windows mixer control for Spotify on the default multimedia output. It stays unavailable when no single Spotify audio session can be identified. This does not change the system volume or a remote Spotify Connect device.
+- Open the microphone and choose **Load synced lyrics** to send the title, artist, album and duration to LRCLIB over HTTPS. The microphone icon opens a lyrics view and never records sound. While the view stays open, subsequent tracks are looked up automatically. Close it to stop new lookups. One result is cached in memory. Some songs have no timed lyrics.
+- The plus button opens a search field prefilled with the song and artist. Search, Liked Songs and Playlists open Spotify Desktop. Finish saves, playlist edits and browsing there. Spotify controls which app links are supported.
+- In the gear menu, choose Glass and adjust density and opacity. Adaptive art tints the background from the current album cover. Appearance depends on desktop composition. Waves never captures your screen.
+
+The preview does not include an AI DJ or Discord integration.
 
 ## Memory
 

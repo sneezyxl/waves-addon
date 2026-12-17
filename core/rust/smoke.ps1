@@ -14,6 +14,10 @@ function Get-WavesSample([int]$root) {
     [pscustomobject]@{hostMB=$hostRow.PrivatePageCount/1MB; totalMB=($tree|Measure-Object PrivatePageCount -Sum).Sum/1MB; cpu=$cpu; count=$tree.Count; ids=($ids | Sort-Object) -join ','}
 }
 
+$icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $Exe).Path)
+if (!$icon) { throw 'Missing executable icon' }
+Write-Host "Executable icon $($icon.Width)x$($icon.Height)"
+$icon.Dispose()
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
 $proc = Start-Process -FilePath (Resolve-Path $Exe).Path -ArgumentList '--smoke' -WorkingDirectory $work.FullName -PassThru -WindowStyle Hidden
 try {

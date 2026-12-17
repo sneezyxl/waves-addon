@@ -32,6 +32,8 @@
   get('#settings').click()
   get('#themes [value=glass]').click()
   if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return
+  get('#themes [value=game]').click()
+  if (!await fits(['#opacity','#quitPlayer']) || !get('#scene-row').hidden) return
   original.click()
   get('#settings').click()
   if (await fits(player)) {

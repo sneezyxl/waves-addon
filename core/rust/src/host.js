@@ -71,7 +71,7 @@
   library.ariaLabel = 'Open in Spotify'
   library.onsubmit = e => e.preventDefault()
   library.innerHTML = '<div id="spotifySearch"><input aria-label="Search Spotify" maxlength="120" required><button type="button">Search</button></div>' +
-    '<div><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>' +
+    '<div><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>' +
     '<small>Opens Spotify. Save the song or add it to a playlist there.</small>'
   const query = get('#spotifySearch input')
   query.onkeydown = e => { if (e.key === 'Enter') get('#spotifySearch button').click() }
@@ -79,6 +79,7 @@
     e.preventDefault()
     if (query.value.trim()) send('spotify:search:' + query.value.trim())
   }
+  get('#browse').onclick = () => send('spotify:home')
   get('#liked').onclick = () => send('spotify:liked')
   get('#lists').onclick = () => send('spotify:library')
   function closeExtras(except) {
@@ -150,9 +151,26 @@
   }
   window.lyricError = text => { requested = false; lyrics.textContent = text }
 
+  // Reuse the adaptive theme with local album pixels only. No desktop capture.
+  const sample = document.createElement('canvas')
+  sample.id = 'scenery'
+  sample.width = sample.height = 1
+  sample.setAttribute('aria-hidden','true')
+  document.body.append(sample)
+  function sampleCover() {
+    if (!cover.complete || !cover.naturalWidth || cover.hidden) return [35,55,74]
+    const ctx = sample.getContext('2d', {willReadFrequently:true})
+    ctx.drawImage(cover,0,0,1,1)
+    return Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3))
+  }
   const receive = makePlayer(command => {
     if (!panel.hidden) send(JSON.stringify(command))
-  })
+  }, sampleCover)
+  get('#themes [value=game]').textContent = 'Adaptive art'
+  get('#themes [value=game]').title = 'Tint the transparent background from the current cover'
+  get('#scene-row').hidden = true
+  cover.addEventListener('load', () => queueMicrotask(() => get('#scene').onchange()))
+  cover.addEventListener('error', () => get('#scene').onchange())
   expand.addEventListener('click', () => {
     if (!lyrics.hidden) { closeExtras(expand); loadLines() }
     else active = false
@@ -181,7 +199,10 @@
     }
     if (event.type === 'lyrics_updated' && p.trackId === current?.trackId) requested = true
     receive(event)
-    if (changed) loadLines()
+    if (changed) {
+      get('#scene').onchange()
+      loadLines()
+    }
     if (event.type === 'timeline_tick') {
       anchor = {...p,at:performance.now()}
       updateClock()
