@@ -2,14 +2,14 @@
   const linear = rgb.map(v => ((v / 255 + .055) / 1.055) ** 2.4)
   const light = .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2] > .18
   const paper = rgb.map(v => Math.round(v * .65 + (light ? 89 : 0)))
-  return {paper: 'rgb(' + paper.join(',') + ')', ink: light ? 'black' : 'white'}
+  return {rgb:paper, paper: 'rgb(' + paper.join(',') + ')', ink: light ? 'black' : 'white'}
 }
 
 function clock(ms) {
   return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2,'0')
 }
 
-function makePlayer(send) {
+function makePlayer(send, drawScene = null) {
   const get = selector => document.querySelector(selector)
   const panel = get('main'), cover = get('img'), lyrics = get('#lyrics')
   const seek = get('input'), play = get('#play'), expand = get('#expand')
@@ -18,19 +18,45 @@ function makePlayer(send) {
   const settings = get('#settings'), appearance = get('#appearance')
   const modes = [...get('#themes').children]
   const density = get('#density'), frost = get('#frost')
+  const opacity = get('#opacity'), contrast = get('#contrast'), smooth = get('#smooth')
+  const surface = get('#surface'), scene = get('#scene')
+  const preview = !!drawScene
+  get('#themes [value=game]').hidden = !preview
+  get('#scene-row').hidden = !preview
+  let sample = [16,18,21]
   const systemDark = matchMedia('(prefers-color-scheme: dark)')
   const key = 'waves.appearance.v1'
   let mode = 'album', palette = theme([50,80,102])
   try {
     const prefs = JSON.parse(localStorage.getItem(key))
-    if (modes.some(button => button.value === prefs?.mode)) mode = prefs.mode
+    if (modes.some(button => !button.hidden && button.value === prefs?.mode)) mode = prefs.mode
     if (Number.isFinite(prefs?.density)) density.value = prefs.density
+    if (Number.isFinite(prefs?.opacity)) opacity.value = prefs.opacity
+    contrast.checked = prefs?.contrast !== false
+    smooth.checked = prefs?.smooth !== false
   } catch { /* Embedded pages may have no persistent storage. */ }
 
   function applyAppearance() {
     const effective = mode === 'system' ? (systemDark.matches ? 'dark' : 'light') : mode
-    const {paper, ink} = effective === 'album' ? palette : effective === 'light'
+    let {paper, ink} = effective === 'album' ? palette : effective === 'light'
       ? {paper:'#f6f7fa',ink:'#151820'} : {paper:'#14171e',ink:'#f8f9fc'}
+    const layered = mode === 'glass' || mode === 'game'
+    const alpha = opacity.valueAsNumber / 100
+    const adaptive = theme(sample)
+    const tint = mode === 'game' ? adaptive.paper : '#253747'
+    if (layered) {
+      // Estimate the visible color after compositing the tint over the scene.
+      const rgb = mode === 'game' ? adaptive.rgb : [35,42,52]
+      const visible = sample.map((v,i) => v*(1-alpha) + rgb[i]*alpha)
+      ink = contrast.checked ? theme(visible).ink : 'white'
+      paper = ink === 'black' ? '#f6f7fa' : '#14171e'
+      panel.style.setProperty('--halo',ink === 'black' ? '#ffffffb0' : '#000c')
+    }
+    surface.hidden = get('#effects').hidden = !layered
+    if (preview) get('#scenery').hidden = !layered
+    surface.style.opacity = alpha
+    panel.style.setProperty('--surface',tint)
+    panel.classList.toggle('smooth',smooth.checked)
     panel.dataset.theme = effective
     panel.style.setProperty('--paper', paper)
     panel.style.setProperty('--ink', ink)
@@ -38,17 +64,20 @@ function makePlayer(send) {
     get('#glass-options').hidden = mode !== 'glass'
     frost.hidden = mode !== 'glass' || cover.hidden
     if (!frost.hidden && frost.src !== cover.src) frost.src = cover.src
-    const percent = density.value + '%'
-    get('#glass-options output').value = percent
-    density.style.setProperty('--progress',percent)
-    density.setAttribute('aria-valuetext',percent)
+    for (const slider of [density,opacity]) {
+      const percent = slider.value + '%'
+      slider.nextElementSibling.value = percent
+      slider.style.setProperty('--progress',percent)
+      slider.setAttribute('aria-valuetext',percent)
+    }
     // Keep a minimum tint so white text stays legible over bright covers.
     panel.style.setProperty('--tint',String(.62 + density.valueAsNumber * .0035))
   }
   function saveAppearance() {
     applyAppearance()
     try {
-      localStorage.setItem(key,JSON.stringify({mode,density:density.valueAsNumber}))
+      localStorage.setItem(key,JSON.stringify({mode,density:density.valueAsNumber,
+        opacity:opacity.valueAsNumber,contrast:contrast.checked,smooth:smooth.checked}))
     } catch { /* Retain the current session's selection. */ }
   }
   settings.onclick = () => {
@@ -66,7 +95,19 @@ function makePlayer(send) {
     mode = button.value
     saveAppearance()
   }
-  density.oninput = saveAppearance
+  for (const control of [density,opacity,contrast,smooth]) control.oninput = saveAppearance
+  if (preview) {
+    scene.onchange = () => {
+      sample = drawScene(scene.value)
+      applyAppearance()
+    }
+    scene.onchange()
+    let pending
+    window.addEventListener('resize',() => {
+      clearTimeout(pending)
+      pending = setTimeout(scene.onchange,180)
+    })
+  }
   systemDark.addEventListener('change',applyAppearance)
   applyAppearance()
 

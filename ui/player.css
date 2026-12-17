@@ -36,19 +36,28 @@ body { margin:0; font: 15px "Segoe UI",sans-serif; background:#101215 }
 #themes button { width:auto; min-width:32px; padding:0 7px; height:32px; flex:auto; border-radius:18px; font:600 12px "Segoe UI",sans-serif; background:color-mix(in srgb,currentColor 12%,transparent) }
 #themes button:hover { outline:1px solid currentColor }
 #glass-options:not([hidden]) { display:flex; align-items:center; gap:12px; margin-top:10px; font-size:13px }
-#density { margin:0; flex:1; min-width:0 }
+#density, #opacity { margin:0; flex:1; min-width:0 }
+#themes button[hidden] { display:none }
+#effects label:not([hidden]) { display:flex; align-items:center; gap:10px; font-size:13px; margin-top:10px }
+#effects input[type=checkbox] { appearance:auto; width:17px; height:17px; margin:0; accent-color:#299461 }
+#scene { flex:1; border:0; border-radius:8px; padding:6px; background:var(--ink); color:var(--paper) }
+#scenery { position:fixed; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none }
 /* The embedded host has a fixed 228px window. Keep the gear within reach. */
 #closeWaves ~ main:has(#appearance:not([hidden])) :is(nav,footer,#player > input) { display:none }
 #closeWaves ~ main { overflow:auto; scrollbar-width:thin }
-main[data-theme=glass] {
-  position:relative; isolation:isolate; overflow:clip;
-  background:linear-gradient(130deg,#58718c,#26334a 60%,#7d6681);
-  box-shadow:inset 0 0 0 1px #ffffff42;
+main:is([data-theme=glass],[data-theme=game]) {
+  position:relative; isolation:isolate; overflow:clip; background:transparent;
+  text-shadow:0 1px 3px var(--halo);
 }
-#frost { position:absolute; inset:0; width:100%; height:100%; z-index:-2; pointer-events:none; filter:blur(16px); transform:scale(1.2) }
-main[data-theme=glass]::before {
-  content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+#surface { position:absolute; inset:0; z-index:-1; pointer-events:none; overflow:hidden; border-radius:inherit; background:var(--surface) }
+#frost { position:absolute; inset:0; width:100%; height:100%; filter:blur(16px); transform:scale(1.2) }
+main[data-theme=glass] #surface::after {
+  content:""; position:absolute; inset:0;
   background:rgb(6 11 20 / var(--tint)); border:1px solid #ffffff36; border-radius:inherit;
+}
+@media (prefers-reduced-motion:no-preference) {
+  main.smooth #surface { transition:background-color .55s ease }
+  main.smooth #surface::after { transition:background-color .25s ease }
 }
 #speaker[aria-expanded=true] { background:var(--ink); color:var(--paper) }
 #sound:not([hidden]) { display:flex; align-items:center; gap:12px; margin-top:12px }
