@@ -330,6 +330,53 @@ fn spotify_links_only() {
     assert!(destination("user:abc").is_none());
 }
 
+/// Every 1.5 s, reads which app is in front and reports it when it changes. Only the exe
+/// name is read, with the most limited process access; Waves' own window is skipped.
+pub fn watch_front(proxy: EventLoopProxy<Action>) {
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            if let Some(now) = front_app() {
+                if last.as_ref() != Some(&now) {
+                    last = Some(now.clone());
+                    if proxy.send_event(Action::Front(now)).is_err() {
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    });
+}
+
+// None: Waves itself is in front, so keep the last app. Some(None): unreadable.
+fn front_app() -> Option<Option<String>> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_null() {
+            return Some(None);
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid == std::process::id() {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Some(None);
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        Some(ok.then(|| String::from_utf16_lossy(&buf[..len as usize])).and_then(|p| crate::spots::app_name(&p)))
+    }
+}
+
 // Smoke-test both sides of the Wry 0.53.5 container lifecycle.
 pub fn has_webview(window: &Window) -> bool {
     let RawWindowHandle::Win32(h) = window.window_handle().unwrap().as_raw() else {

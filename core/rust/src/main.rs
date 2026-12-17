@@ -7,6 +7,7 @@ mod native;
 mod page;
 mod search;
 mod size;
+mod spots;
 mod spotify_lyrics;
 mod worker;
 
@@ -39,6 +40,8 @@ enum Action {
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
     Dock(native::Placement),
+    // The app now in front (its exe name), or None when it can't be read.
+    Front(Option<String>),
 }
 
 // Waves sliding into its dock slot: from, to, when it started.
@@ -69,6 +72,12 @@ struct Host {
     // Where the person docked Waves and the outline that goes with it.
     dock: dock::Dock,
     glide: Option<Glide>,
+    // A spot for each app and the app in front now.
+    spots: spots::Spots,
+    front: Option<String>,
+    // Set while Waves moves itself to an app's spot, so it isn't counted as the person's move.
+    auto: Option<dock::Anchor>,
+    song: String,
 }
 
 impl Host {
@@ -136,6 +145,37 @@ impl Host {
         self.place();
     }
 
+    // The person docked or moved Waves: that is now the spot for the app in front.
+    fn moved(&mut self) {
+        if let (Some(front), Some(anchor)) = (&self.front, self.dock.anchor) {
+            self.spots.moved(front, anchor);
+        }
+    }
+
+    // A new song started: one more for the app's spot, if Waves is still where it was.
+    fn new_song(&mut self, id: &str) {
+        if id.is_empty() || id == self.song { return; }
+        self.song = id.to_owned();
+        let (Some(front), Some(anchor)) = (self.front.clone(), self.dock.anchor) else { return };
+        if self.spots.played(&front, anchor) {
+            let name = front.trim_end_matches(".exe");
+            self.script(&format!("notify({})", serde_json::json!(format!("Waves will keep this spot for {name}"))));
+        }
+    }
+
+    // Another app came to the front: go to its spot once that spot is trusted.
+    fn front(&mut self, app: Option<String>) {
+        self.front = app;
+        let Some(spot) = self.front.as_deref().and_then(|a| self.spots.get(a)).copied() else { return };
+        if !spot.confident() || self.dock.anchor == Some(spot.anchor) || self.dock.moving || !self.ready || self.hidden { return; }
+        let (Some(work), Some(now)) = (native::work_area_at(spot.anchor.monitor), native::window_rect(&self.window)) else { return };
+        let to = spot.anchor.place(now.width(), now.height(), work);
+        self.dock.moving = true;
+        self.auto = Some(spot.anchor);
+        if self.dock.set_preview(Some(dock::Sides::of(&spot.anchor))) { self.reshape(); }
+        self.glide = Some(((now.left, now.top), to, Instant::now()));
+    }
+
     fn reshape(&self) {
         native::shape(&self.window, self.dock.region);
         self.script(&self.dock.script());
@@ -179,6 +219,7 @@ impl Host {
                     }
                     if v["type"]=="track_updated" {
                         let p=&v["payload"];
+                        self.new_song(p["trackId"].as_str().unwrap_or(""));
                         self.clock.3=p["durationMs"].as_u64().unwrap_or(0);
                         self.track=lyrics::query(p).map(|q|(p["trackId"].as_str().unwrap_or("").to_owned(),q));
                     }
@@ -244,7 +285,12 @@ fn main() {
         layout: size::Layout::new(chosen, !smoke),
         dock,
         glide: None,
+        spots: spots::Spots::load(!smoke),
+        front: None,
+        auto: None,
+        song: String::new(),
     };
+    if !smoke { native::watch_front(app.proxy.clone()); }
     app.place();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
@@ -439,10 +485,12 @@ fn main() {
                         app.dock.moving = false;
                         app.dock.preview = None;
                         app.settle();
+                        app.moved();
                     }
                 }
             }
             Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.place(),
+            Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
                 if app.view.is_some() { app.sleep(true); } else { app.show(); }
@@ -481,7 +529,14 @@ fn main() {
                 app.glide = None;
                 app.dock.moving = false;
                 app.dock.preview = None;
-                app.settle();
+                if let Some(anchor) = app.auto.take() {
+                    // Keep the app's anchor exactly, so its song count carries on.
+                    if app.dock.settle(anchor) { app.reshape(); }
+                    app.place();
+                } else {
+                    app.settle();
+                    app.moved();
+                }
                 app.script("window.dockLanded?.()");
             } else {
                 frame = Some(Instant::now() + Duration::from_millis(8));
