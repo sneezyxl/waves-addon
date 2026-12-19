@@ -129,20 +129,31 @@ fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<Ve
     Some(best)
 }
 
-// Retain only successful lookups for this process. A miss must be retryable.
+// Keep a playlist in memory without retaining a JSON object tree per song.
+// At most 8 MiB of encoded rows plus bounded lookup keys and container overhead.
+const SONGS: usize = 128;
+const MAX_BYTES: usize = 64 * 1024;
+
 #[derive(Default)]
-struct Cache(std::collections::VecDeque<(String, Vec<Value>)>);
+struct Cache(std::collections::VecDeque<(String, Box<[u8]>)>);
 
 impl Cache {
     fn resolve(&mut self, path: String, fetch: impl FnMut(&str) -> Option<Value>) -> Option<Vec<Value>> {
-        if let Some((_, rows)) = self.0.iter().find(|(key, _)| key == &path) {
-            return Some(rows.clone());
+        if let Some(index) = self.0.iter().position(|(key, _)| key == &path) {
+            let entry = self.0.remove(index)?;
+            if let Ok(rows) = serde_json::from_slice(&entry.1) {
+                self.0.push_back(entry);
+                return Some(rows);
+            }
         }
         let rows = lookup(&path, fetch)?;
-        if !rows.is_empty() && rows.len() <= 512 &&
-            rows.iter().map(|r| r["text"].as_str().unwrap_or("").len()).sum::<usize>() <= 32768 {
-            if self.0.len() == 8 { self.0.pop_front(); }
-            self.0.push_back((path, rows.clone()));
+        if !rows.is_empty() {
+            if let Ok(bytes) = serde_json::to_vec(&rows) {
+                if bytes.len() <= MAX_BYTES {
+                    if self.0.len() == SONGS { self.0.pop_front(); }
+                    self.0.push_back((path, bytes.into_boxed_slice()));
+                }
+            }
         }
         Some(rows)
     }
@@ -213,4 +224,30 @@ fn misses_retry_successes_cache_and_errors_stop() {
     }).unwrap();
     assert_eq!(rows, parse("[00:01]ok"));
     assert_eq!(cache.resolve(path.into(), |_| panic!("cache miss")), Some(rows));
+}
+
+#[test]
+fn playlist_cache_refreshes_hits_and_evicts_the_least_recent_song() {
+    let mut cache = Cache::default();
+    let song = |i: usize| format!("/api/get?track_name=song{i}&artist_name=band&duration=120");
+    for i in 0..128 {
+        cache.resolve(song(i), |_| Some(json!({"syncedLyrics":format!("[00:01]song{i}")}))).unwrap();
+    }
+    for i in 0..100 {
+        let hit = cache.resolve(song(i), |_| panic!("unnecessary network request")).unwrap();
+        assert_eq!(hit[0]["text"], format!("song{i}"));
+    }
+    cache.resolve(song(128), |_| Some(json!({"syncedLyrics":"[00:01]new"}))).unwrap();
+    assert_eq!(cache.0.len(), 128);
+    assert_eq!(cache.resolve(song(0), |_| panic!("recent song evicted")), Some(parse("[00:01]song0")));
+    assert!(cache.resolve(song(100), |_| None).is_none());
+}
+
+#[test]
+fn oversized_lyrics_are_returned_but_not_retained() {
+    let mut cache = Cache::default();
+    let lrc = format!("[00:01]{}\n", "x".repeat(1000)).repeat(70);
+    let rows = cache.resolve("large".into(), |_| Some(json!({"syncedLyrics":lrc}))).unwrap();
+    assert_eq!(rows.len(), 70);
+    assert!(cache.0.is_empty());
 }
