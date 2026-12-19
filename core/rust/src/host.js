@@ -354,7 +354,21 @@
     lyrics.textContent = 'Looking for synced lyrics…'
     send('lyrics')
   }
-  window.lyricError = text => { requested = false; lyrics.textContent = text }
+  function offerGenius() {
+    const button = document.createElement('button')
+    button.id = 'searchGenius'
+    button.type = 'button'
+    button.textContent = 'Search Genius ↗'
+    button.title = 'Open a browser search for this artist and song on Genius'
+    const id = current.trackId
+    button.onclick = () => send('genius:' + id)
+    lyrics.append(button)
+  }
+  window.lyricError = text => {
+    requested = false
+    lyrics.textContent = text
+    if (current && spotifyState === 'off') offerGenius()
+  }
 
   // Reuse the adaptive theme with local album pixels only. No desktop capture.
   const sample = document.createElement('canvas')
@@ -387,12 +401,32 @@
   }
   // Called by the host after the page is rebuilt (hide and restore, reconnect).
   window.resumeLyrics = () => { active = true; restoreLyrics() }
+  // makePlayer retains the supplied array. Spotify reissues the same text with
+  // revised times at every highlight. Reuse the rows so the player's normal
+  // timeline path can smoothly center the next line without resetting scroll.
+  let displayed = []
+  function showLines(event) {
+    const {lines, trackId} = event.payload
+    if (trackId !== current?.trackId) return
+    requested = true
+    if (lines.length && displayed.length === lines.length &&
+        lyrics.childElementCount === lines.length && lyrics.firstElementChild.matches('p') &&
+        lines.every((line, i) => line.text === displayed[i].text)) {
+      lines.forEach((line, i) => { displayed[i].startMs = line.startMs })
+      if (anchor && !anchor.playing) receive({type:'timeline_tick', payload:anchor})
+      return
+    }
+    displayed = lines
+    receive(event)
+    if (!lines.length) offerGenius()
+  }
   window.deliver = event => {
     if (!event) {
       closeExtras()
       clearInterval(poll)
       stopClock()
       current = null
+      displayed = []
       panel.hidden = true
       waiting.hidden = false
       return
@@ -406,10 +440,12 @@
     if (changed) {
       stopClock()
       current = p
+      displayed = []
       requested = false
       if (!library.hidden) save.click()
     }
-    if (event.type === 'lyrics_updated' && p.trackId === current?.trackId) requested = true
+    if (event.type === 'lyrics_updated') return showLines(event)
+    if (event.type === 'timeline_tick' && p.trackId !== current?.trackId) return
     receive(event)
     // Keep the pane quiet between songs while Spotify's next lines load.
     if (changed && spotifyState !== 'off' && !lyrics.hidden) lyrics.replaceChildren()
