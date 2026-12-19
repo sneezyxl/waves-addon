@@ -443,10 +443,14 @@ fn main() {
                     if let Some(id)=app.track.as_ref().map(|t| t.0.clone()) {
                         // Spotify's highlight shows up a moment after the line starts.
                         let at=app.position().saturating_sub(250);
-                        let fresh=app.spotify_lines.update(&id,page,at,app.clock.3,Instant::now());
-                        if let Some(rows)=fresh {
-                            app.script("window.spotifyLyrics?.(true)");
-                            app.media(Output::Event(lyrics::event(&id,rows)));
+                        use spotify_lyrics::SyncUpdate;
+                        match app.spotify_lines.observe(&id,page,at,app.clock.3,Instant::now()) {
+                            SyncUpdate::Show(rows) => {
+                                app.script("window.spotifyLyrics?.(true)");
+                                app.media(Output::Event(lyrics::event(&id,rows)));
+                            }
+                            SyncUpdate::Fallback => app.script("window.spotifyLyrics?.(false)"),
+                            SyncUpdate::Keep => {}
                         }
                     }
                 }
@@ -456,9 +460,9 @@ fn main() {
                     app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
             },
-            // LRCLIB is only the fallback while Spotify's own lyrics are showing.
-            Event::UserEvent(Action::Lyrics(..)) if app.spotify_lines.active() => {}
+            // Discard late results after closing the pane or restoring Spotify sync.
             Event::UserEvent(Action::Lyrics(n,id,lines)) if n==app.epoch && app.ready &&
+                app.spotify_wanted && app.lyrics_on && !app.spotify_lines.synced(&id) &&
                 app.track.as_ref().is_some_and(|(current,_)| *current==id) => {
                 match lines {
                     Some(rows) => app.media(Output::Event(lyrics::event(&id,rows))),
