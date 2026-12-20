@@ -1,4 +1,7 @@
 // Pure scheduling functions shared with the offline regression runner.
+// The estimate's constants (weak-word weight, comma rest, line budget, lead) were tuned
+// against Avalon force-aligned with an offline model (project karaoke/ tools): within
+// 250 ms went from 68% to 74% of words, and held on each verse when tuned on the other.
 const WavesTiming = (() => {
   const tokens = line => line.text.match(/\S+/g) || []
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
@@ -41,16 +44,19 @@ const WavesTiming = (() => {
     // purpose. Don't squeeze it into the time ordinary words would take.
     const unique = new Set(words.map(w => w.toLowerCase().replace(/[^a-z0-9']/g,''))).size
     const chant = n >= 4 && unique * 2 <= n
-    const budget = Math.min((end-line.startMs)*0.93, open ? pace*n*0.88 : chant ? Infinity : 900+n*330)
+    const budget = Math.min((end-line.startMs)*0.93, open ? pace*n*0.88 : chant ? Infinity : 300+n*300)
     const weights = words.map(w => {
       const token = w.toLowerCase().replace(/[^a-z']/g,'')
       const syllables = token.replace(/e$/,'').match(/[aeiouy]+/g)?.length || 1
       const weak = /^(the|a|of|to|in|it|my|on|is|and|or)$/.test(token)
-      return syllables * (weak ? 0.65 : 1) + (/[,.!?]$/.test(w) ? 0.3 : 0)
+      return syllables * (weak ? 0.75 : 1) + (/[,.!?]$/.test(w) ? 0.6 : 0)
     })
     const total = weights.reduce((a,b) => a+b,0)
     let elapsed = 0
-    const cues = [0,...weights.map(w => Math.round(budget*(elapsed+=w)/total))]
+    // Synced lines are stamped a little before the voice comes in: the first word
+    // starts about 60 ms after the line does.
+    const lead = Math.min(60, Math.round((end-line.startMs)*0.05))
+    const cues = [0,...weights.map(w => Math.round(budget*(elapsed+=w)/total))].map(t => t+lead)
     return valid(cues,n,span) ? {source:open ? 'pace' : 'estimated', cues} : null
   }
 
