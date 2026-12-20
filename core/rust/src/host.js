@@ -932,8 +932,18 @@
       ends = original.ends.map(rescale)
       offsets = [...original.starts.map(rescale),ends.at(-1)]
     }
+    // When the line only became current a moment after its start (its time arrived
+    // late), don't light every overdue word in one frame: start the first word now and
+    // squeeze the rest so the line still ends on time. Real word timing is left alone,
+    // and so is a seek far into a line.
+    const late = Math.round(songNow() - line.startMs), last = offsets.at(-1)
+    if (p.source !== 'provided' && late > 150 && late < Math.min(800, last*0.5)) {
+      const squeeze = t => Math.round(late + t*(last-late)/last)
+      offsets = offsets.map(squeeze)
+      ends = ends.map(squeeze)
+    }
     activeSchedule = {at:Math.round(songNow()), line:i, startMs:line.startMs, span,
-      source:p.source, offsets, ends}
+      source:p.source, offsets, ends, late}
     if (bench) bench.schedules.push(activeSchedule)
     return split ? {starts:offsets.slice(0,-1),ends} : offsets
   }
