@@ -1,0 +1,586 @@
+// Browse, Liked Songs and Playlists inside Waves, read from the Spotify Desktop app the
+// person is signed in to. Same rules as search.rs: no Web API login, Waves only reads
+// Spotify's accessibility tree, presses Spotify's own buttons and hands focus straight back.
+//
+// - Playlists come from Spotify's "Your Library" sidebar, which is always on screen, so
+//   listing them doesn't change the page Spotify shows.
+// - Liked Songs and Browse open that page inside Spotify (as a search does) and read it.
+// - Spotify only renders the rows near its scroll position. "More" pages Spotify's own list
+//   down and reads the rows that appeared, so the list in Waves can keep scrolling.
+use crate::search::{children, kind, name, Focus, Proxy, Spotify};
+use std::time::{Duration, Instant};
+use windows::{
+    core::{BSTR, VARIANT},
+    Win32::UI::Accessibility::*,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+
+type El = IUIAutomationElement;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum View { Liked, Lists, Browse, Genre }
+
+impl View {
+    fn name(self) -> &'static str {
+        match self { View::Liked => "liked", View::Lists => "lists", View::Browse => "browse", View::Genre => "genre" }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Want { Open(View), Genre(String), More }
+
+/// What the page asked for after "shelf:".
+pub fn want(s: &str) -> Option<Want> {
+    match s {
+        "liked" => Some(Want::Open(View::Liked)),
+        "lists" => Some(Want::Open(View::Lists)),
+        "browse" => Some(Want::Open(View::Browse)),
+        "more" => Some(Want::More),
+        _ => {
+            let id = s.strip_prefix("genre:")?;
+            safe_id(id, true).then(|| Want::Genre(id.to_owned()))
+        }
+    }
+}
+
+fn safe_id(id: &str, dashes: bool) -> bool {
+    !id.is_empty() && id.len() <= 64 &&
+        id.bytes().all(|b| b.is_ascii_alphanumeric() || dashes && (b == b'-' || b == b'_'))
+}
+
+const KINDS: &[&str] = &["track", "artist", "album", "playlist", "show", "episode", "audiobook", "genre"];
+
+// Spotify links look like https://xpui.app.spotify.com/genre/0JQ5DAqbMKFSi39LMRT0Cy
+fn link(url: &str) -> Option<(&'static str, String)> {
+    let path = url.split(['?', '#']).next()?;
+    let mut parts = path.rsplit('/');
+    let id = parts.next()?;
+    let kind = parts.next()?;
+    let kind = *KINDS.iter().find(|k| **k == kind)?;
+    safe_id(id, kind == "genre").then(|| (kind, id.to_owned()))
+}
+
+// Library rows carry their item in element ids: "listrow-title-spotify:playlist:<id>".
+fn uri(text: &str) -> Option<(&'static str, String)> {
+    let rest = text.strip_prefix("spotify:")?;
+    let parts: Vec<&str> = rest.split(':').collect();
+    if parts.last() == Some(&"collection") || parts.first() == Some(&"collection") {
+        return Some(("collection", "tracks".into()));
+    }
+    if parts.len() != 2 { return None; }
+    let kind = *KINDS.iter().find(|k| **k == parts[0])?;
+    safe_id(parts[1], false).then(|| (kind, parts[1].to_owned()))
+}
+
+struct Entry {
+    kind: &'static str,
+    id: String,
+    name: String,
+    sub: String,
+    // Spotify's own Play button for this item, if it was on screen.
+    play: Option<El>,
+    // Something to click that opens the item inside Spotify (a library row or card link).
+    open: Option<El>,
+}
+
+pub struct Shelf {
+    view: View,
+    title: String,
+    items: Vec<Entry>,
+    done: bool,
+    // The live element Spotify scrolls (Liked Songs grid or library list).
+    anchor: Option<El>,
+}
+
+// ---------- small UIA helpers ----------
+
+fn auto_id(el: &El) -> String {
+    unsafe { el.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default() }
+}
+
+fn value(el: &El) -> String {
+    unsafe {
+        el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok()
+            .and_then(|v| BSTR::try_from(&v).ok()).map(|s| s.to_string()).unwrap_or_default()
+    }
+}
+
+fn walk(el: &El, out: &mut Vec<El>) {
+    out.push(el.clone());
+    for c in children(el) { walk(&c, out); }
+}
+
+fn invoke(el: &El) -> bool {
+    unsafe {
+        el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .and_then(|p| p.Invoke()).is_ok()
+    }
+}
+
+fn parent(s: &Spotify, el: &El) -> Option<El> {
+    unsafe { s.client.ControlViewWalker().ok()?.GetParentElement(el).ok() }
+}
+
+// Click the nearest thing at or above `el` that Spotify made clickable.
+fn invoke_up(s: &Spotify, el: &El) -> bool {
+    let mut at = Some(el.clone());
+    for _ in 0..5 {
+        let Some(e) = at else { return false };
+        if invoke(&e) { return true; }
+        at = parent(s, &e);
+    }
+    false
+}
+
+// The row (or card) an element sits in.
+fn row_of(s: &Spotify, el: &El) -> Option<El> {
+    let mut at = parent(s, el);
+    for _ in 0..6 {
+        let e = at?;
+        let control = unsafe { e.CurrentControlType().unwrap_or_default() };
+        if control == UIA_DataItemControlTypeId || control == UIA_ListItemControlTypeId || control == UIA_TreeItemControlTypeId {
+            return Some(e);
+        }
+        at = parent(s, &e);
+    }
+    None
+}
+
+// Spotify's main page area, so the sidebar and now-playing bar never count as results.
+fn main_view(s: &Spotify) -> Option<El> {
+    let root = s.root()?;
+    let landmark = s.condition(UIA_LandmarkTypePropertyId, VARIANT::from(UIA_MainLandmarkTypeId.0))?;
+    unsafe { root.FindFirst(TreeScope_Descendants, &landmark).ok() }.or(Some(root))
+}
+
+fn main_name(s: &Spotify) -> String {
+    main_view(s).map(|m| unsafe { m.CurrentName().map(|n| n.to_string()).unwrap_or_default() }).unwrap_or_default()
+}
+
+// Page a list inside Spotify: scroll its nearest scrollable ancestor by one screen, or to
+// the top. Falls back to scrolling a row into view.
+fn page(s: &Spotify, el: &El, step: i32, edge: Option<&El>) -> bool {
+    let mut at = Some(el.clone());
+    for _ in 0..12 {
+        let Some(e) = at else { break };
+        unsafe {
+            if let Ok(scroll) = e.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
+                if scroll.CurrentVerticallyScrollable().map(|b| b.as_bool()).unwrap_or(false) {
+                    let ok = match step {
+                        0 => scroll.SetScrollPercent(UIA_ScrollPatternNoScroll, 0.0),
+                        n if n > 0 => scroll.Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement),
+                        _ => scroll.Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeDecrement),
+                    };
+                    if ok.is_ok() { return true; }
+                }
+            }
+        }
+        at = parent(s, &e);
+    }
+    edge.is_some_and(|row| unsafe {
+        row.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+            .and_then(|p| p.ScrollIntoView()).is_ok()
+    })
+}
+
+fn find_typed(s: &Spotify, scope: &El, control: UIA_CONTROLTYPE_ID) -> Vec<El> {
+    let mut out = Vec::new();
+    let Some(cond) = s.condition(UIA_ControlTypePropertyId, VARIANT::from(control.0)) else { return out };
+    unsafe {
+        let Ok(request) = s.client.CreateCacheRequest() else { return out };
+        for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_ValueValuePropertyId, UIA_AutomationIdPropertyId] {
+            let _ = request.AddProperty(p);
+        }
+        let Ok(all) = scope.FindAllBuildCache(TreeScope_Descendants, &cond, &request) else { return out };
+        for i in 0..all.Length().unwrap_or(0) {
+            if let Ok(el) = all.GetElement(i) { out.push(el); }
+        }
+    }
+    out
+}
+
+// ---------- Your Library sidebar ----------
+
+struct LibRow { kind: &'static str, id: String, title: String, sub: String, el: El }
+
+fn library(s: &Spotify) -> (Option<El>, Vec<LibRow>) {
+    let Some(root) = s.root() else { return (None, Vec::new()) };
+    let mut best: (Option<El>, Vec<LibRow>) = (None, Vec::new());
+    for control in [UIA_DataGridControlTypeId, UIA_ListControlTypeId, UIA_TreeControlTypeId] {
+        for grid in find_typed(s, &root, control) {
+            let Some(snap) = s.snapshot(&grid) else { continue };
+            let mut all = Vec::new();
+            walk(&snap, &mut all);
+            let mut rows: Vec<LibRow> = Vec::new();
+            for el in &all {
+                let id = auto_id(el);
+                if let Some(u) = id.strip_prefix("listrow-title-") {
+                    let Some((kind, item)) = uri(u) else { continue };
+                    if rows.iter().any(|r| r.kind == kind && r.id == item) { continue; }
+                    rows.push(LibRow { kind, id: item, title: name(el).trim().to_owned(), sub: String::new(), el: el.clone() });
+                } else if let Some(u) = id.strip_prefix("listrow-subtitle-") {
+                    let Some((kind, item)) = uri(u) else { continue };
+                    if let Some(r) = rows.iter_mut().find(|r| r.kind == kind && r.id == item) {
+                        r.sub = name(el).trim().to_owned();
+                    }
+                }
+            }
+            if rows.len() > best.1.len() { best = (Some(grid), rows); }
+        }
+        if !best.1.is_empty() { break; }
+    }
+    best
+}
+
+// "Playlist • Jose" reads better as just "Jose" in a list that only holds playlists.
+fn owner(sub: &str) -> String {
+    match sub.split_once('•') {
+        Some((_, rest)) => rest.trim().to_owned(),
+        None => sub.to_owned(),
+    }
+}
+
+fn read_lists(s: &Spotify, shelf: &mut Shelf) -> usize {
+    let (grid, rows) = library(s);
+    if grid.is_some() { shelf.anchor = grid; }
+    let before = shelf.items.len();
+    for r in rows {
+        if r.kind != "playlist" || r.title.is_empty() || shelf.items.iter().any(|e| e.id == r.id) { continue; }
+        shelf.items.push(Entry { kind: "playlist", id: r.id, name: r.title, sub: owner(&r.sub), play: None, open: Some(r.el) });
+    }
+    shelf.items.len() - before
+}
+
+// ---------- Liked Songs ----------
+
+fn liked_grid(s: &Spotify, title: &str) -> Option<El> {
+    let scope = main_view(s)?;
+    find_typed(s, &scope, UIA_DataGridControlTypeId).into_iter()
+        .find(|g| name(g).trim().eq_ignore_ascii_case(title))
+}
+
+// Track rows currently rendered in the Liked Songs grid, in order.
+fn liked_rows(s: &Spotify, grid: &El) -> Vec<Entry> {
+    let mut out = Vec::new();
+    let Some(snap) = s.snapshot(grid) else { return out };
+    // Rows can sit one level down inside a row group.
+    let mut rows = Vec::new();
+    for c in children(&snap) {
+        if kind(&c) == UIA_DataItemControlTypeId { rows.push(c) } else { rows.extend(children(&c)) }
+    }
+    for row in rows {
+        let mut r = crate::search::Row::default();
+        crate::search::gather(&row, &mut r);
+        let Some((_, id, title)) = r.links.iter().find(|l| l.0 == crate::search::Kind::Track).cloned() else { continue };
+        let artists: Vec<_> = r.links.iter().filter(|l| l.0 == crate::search::Kind::Artist).map(|l| l.2.clone()).collect();
+        if out.iter().any(|e: &Entry| e.id == id) { continue; }
+        out.push(Entry { kind: "track", id, name: title, sub: artists.join(", "), play: r.play, open: None });
+    }
+    out
+}
+
+fn merge(shelf: &mut Shelf, rows: Vec<Entry>) -> usize {
+    let before = shelf.items.len();
+    for row in rows {
+        if let Some(e) = shelf.items.iter_mut().find(|e| e.id == row.id) {
+            // A fresh read has live buttons; older ones go stale once Spotify scrolls.
+            e.play = row.play.or(e.play.take());
+        } else {
+            shelf.items.push(row);
+        }
+    }
+    shelf.items.len() - before
+}
+
+fn open_liked(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
+    let (_, rows) = library(s);
+    let row = rows.into_iter().find(|r| r.kind == "collection");
+    let title = row.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Liked Songs".into());
+    let mut grid = liked_grid(s, &title);
+    if grid.is_none() {
+        let clicked = match &row {
+            Some(r) => invoke_up(s, &r.el),
+            None => {
+                // Older layouts link to it from the sidebar instead.
+                let root = s.root().ok_or("Spotify isn't ready yet.")?;
+                find_typed(s, &root, UIA_HyperlinkControlTypeId).into_iter()
+                    .find(|l| value(l).trim_end_matches('/').ends_with("/collection/tracks"))
+                    .is_some_and(|l| invoke(&l))
+            }
+        };
+        if !clicked { return Err("Couldn't find Liked Songs in Spotify's library."); }
+        let end = Instant::now() + Duration::from_secs(4);
+        while grid.is_none() && Instant::now() < end {
+            guard.restore();
+            std::thread::sleep(Duration::from_millis(80));
+            grid = liked_grid(s, &title);
+        }
+    }
+    let grid = grid.ok_or("Spotify didn't open Liked Songs in time.")?;
+    // Start from the top, whatever Spotify was scrolled to.
+    if page(s, &grid, 0, None) { std::thread::sleep(Duration::from_millis(250)); }
+    let mut shelf = Shelf { view: View::Liked, title, items: Vec::new(), done: false, anchor: Some(grid.clone()) };
+    let end = Instant::now() + Duration::from_millis(1500);
+    loop {
+        guard.restore();
+        let rows = liked_rows(s, &grid);
+        if !rows.is_empty() || Instant::now() >= end { merge(&mut shelf, rows); break; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(shelf)
+}
+
+// ---------- Browse ----------
+
+// Cards and links on Spotify's current page, in order, with their Play buttons matched by name.
+fn page_links(s: &Spotify, kinds: &[&str]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    let Some(scope) = main_view(s) else { return out };
+    let plays: Vec<(String, El)> = find_typed(s, &scope, UIA_ButtonControlTypeId).into_iter()
+        .filter_map(|b| { let n = name(&b); n.starts_with("Play ").then(|| (n, b)) }).collect();
+    for l in find_typed(s, &scope, UIA_HyperlinkControlTypeId) {
+        let Some((k, id)) = link(&value(&l)) else { continue };
+        let n = name(&l).trim().to_owned();
+        if !kinds.contains(&k) || n.is_empty() || out.iter().any(|e| e.kind == k && e.id == id) { continue; }
+        let play = plays.iter().find(|(label, _)| *label == format!("Play {n}")).map(|p| p.1.clone());
+        let sub = match k { "playlist" => "Playlist", "album" => "Album", "show" => "Podcast",
+            "episode" => "Episode", "audiobook" => "Audiobook", "artist" => "Artist", _ => "" };
+        out.push(Entry { kind: k, id, name: n, sub: sub.into(), play, open: Some(l) });
+        if out.len() >= 80 { break; }
+    }
+    out
+}
+
+fn open_browse(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
+    let mut items = page_links(s, &["genre"]);
+    if items.is_empty() {
+        let root = s.root().ok_or("Spotify isn't ready yet.")?;
+        // The Browse button sits next to Spotify's search box; older layouts link to /search.
+        let browse = find_typed(s, &root, UIA_ButtonControlTypeId).into_iter().find(|b| name(b).trim() == "Browse")
+            .or_else(|| find_typed(s, &root, UIA_HyperlinkControlTypeId).into_iter()
+                .find(|l| value(l).trim_end_matches('/').ends_with("/search")));
+        if !browse.is_some_and(|b| invoke(&b)) { return Err("Couldn't find Spotify's Browse page."); }
+        let end = Instant::now() + Duration::from_secs(4);
+        while items.is_empty() && Instant::now() < end {
+            guard.restore();
+            std::thread::sleep(Duration::from_millis(100));
+            items = page_links(s, &["genre"]);
+        }
+    }
+    if items.is_empty() { return Err("Spotify didn't show Browse in time."); }
+    for e in &mut items { e.sub.clear(); }
+    Ok(Shelf { view: View::Browse, title: "Browse".into(), items, done: true, anchor: None })
+}
+
+const CARDS: &[&str] = &["playlist", "album", "show", "audiobook", "episode", "artist"];
+
+fn open_genre(s: &Spotify, guard: &Focus, last: Option<&Shelf>, id: &str) -> Result<Shelf, &'static str> {
+    let known = last.filter(|l| l.view == View::Browse).and_then(|l| l.items.iter().find(|e| e.id == id));
+    let title = known.map(|e| e.name.clone()).unwrap_or_else(|| "Browse".into());
+    // Use a fresh link: Spotify may have re-rendered the page since Browse was read.
+    let link = page_links(s, &["genre"]).into_iter().find(|e| e.id == id).and_then(|e| e.open)
+        .ok_or("Open Browse again, Spotify moved on from that page.")?;
+    let before = main_name(s);
+    if !invoke(&link) { return Err("Spotify didn't open that category."); }
+    let end = Instant::now() + Duration::from_secs(4);
+    let mut items = Vec::new();
+    while Instant::now() < end {
+        guard.restore();
+        std::thread::sleep(Duration::from_millis(120));
+        let moved = main_name(s) != before || !page_links(s, &["genre"]).iter().any(|e| e.id == id);
+        if !moved { continue; }
+        items = page_links(s, CARDS);
+        if !items.is_empty() { break; }
+    }
+    if items.is_empty() { return Err("Spotify didn't show that category in time."); }
+    Ok(Shelf { view: View::Genre, title, items, done: true, anchor: None })
+}
+
+// ---------- jobs ----------
+
+fn json(shelf: &Shelf, from: usize) -> serde_json::Value {
+    serde_json::json!({
+        "view": shelf.view.name(),
+        "title": shelf.title,
+        "from": from,
+        "done": shelf.done,
+        "items": shelf.items.iter().enumerate().skip(from).map(|(i, e)| serde_json::json!({
+            "i": i, "kind": e.kind, "id": e.id, "name": e.name, "sub": e.sub,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub fn failure(view: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({ "view": view, "error": text })
+}
+
+fn usable(s: &Spotify) -> Result<(), &'static str> {
+    if unsafe { IsIconic(s.hwnd.0) } != 0 {
+        return Err("Spotify is minimized. Restore its window and try again.");
+    }
+    Ok(())
+}
+
+/// Open a view, or load more rows of the open one. Returns the rows the page hasn't seen.
+pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, proxy: &Proxy) -> serde_json::Value {
+    let label = match &want {
+        Want::Open(v) => v.name(),
+        Want::Genre(_) => "genre",
+        Want::More => shelf.as_ref().map(|x| x.view.name()).unwrap_or("more"),
+    };
+    if let Err(text) = usable(s) { return failure(label, text); }
+    let guard = Focus::new(s.pid, proxy);
+    let out = match want {
+        Want::Open(View::Lists) => {
+            let mut fresh = Shelf { view: View::Lists, title: "Playlists".into(), items: Vec::new(), done: false, anchor: None };
+            // Start the sidebar from the top so the list in Waves starts there too.
+            let (grid, _) = library(s);
+            if let Some(g) = &grid { if page(s, g, 0, None) { std::thread::sleep(Duration::from_millis(200)); } }
+            read_lists(s, &mut fresh);
+            if fresh.items.is_empty() {
+                failure(label, "No playlists in Spotify's library. Show Playlists in Your Library and try again.")
+            } else {
+                let v = json(&fresh, 0);
+                *shelf = Some(fresh);
+                v
+            }
+        }
+        Want::Open(View::Liked) => match open_liked(s, &guard) {
+            Ok(fresh) if fresh.items.is_empty() => failure(label, "No liked songs yet."),
+            Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
+            Err(text) => failure(label, text),
+        },
+        Want::Open(_) => match open_browse(s, &guard) {
+            Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
+            Err(text) => failure(label, text),
+        },
+        Want::Genre(id) => match open_genre(s, &guard, shelf.as_ref(), &id) {
+            Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
+            Err(text) => failure(label, text),
+        },
+        Want::More => match shelf.as_mut() {
+            None => failure(label, "Pick Liked Songs or Playlists again."),
+            Some(open) if open.done => json(open, open.items.len()),
+            Some(open) => more(s, &guard, open),
+        },
+    };
+    guard.settle(Duration::from_millis(250));
+    out
+}
+
+fn more(s: &Spotify, guard: &Focus, open: &mut Shelf) -> serde_json::Value {
+    let from = open.items.len();
+    let anchor = match open.view {
+        View::Liked => liked_grid(s, &open.title).or(open.anchor.clone()),
+        _ => library(s).0.or(open.anchor.clone()),
+    };
+    let Some(anchor) = anchor else {
+        return failure(open.view.name(), "Spotify moved on from this list. Open it again.");
+    };
+    open.anchor = Some(anchor.clone());
+    // Two tries: Spotify renders new rows a moment after it scrolls.
+    let mut added = 0;
+    for _ in 0..2 {
+        let edge = match open.view { View::Liked => open.items.last().and_then(|e| e.play.clone()), _ => open.items.last().and_then(|e| e.open.clone()) };
+        if !page(s, &anchor, 1, edge.as_ref()) { break; }
+        let end = Instant::now() + Duration::from_millis(700);
+        while added == 0 && Instant::now() < end {
+            guard.restore();
+            std::thread::sleep(Duration::from_millis(120));
+            added = match open.view {
+                View::Liked => { let rows = liked_rows(s, &anchor); merge(open, rows) }
+                _ => read_lists(s, open),
+            };
+        }
+        if added > 0 { break; }
+    }
+    if added == 0 { open.done = true; }
+    json(open, from)
+}
+
+/// Play an item from the open view. Returns false (and a Spotify URI to open instead) when
+/// Spotify's own Play button can't be reached.
+pub fn pick(s: Option<&Spotify>, shelf: Option<&mut Shelf>, i: usize, id: &str, proxy: &Proxy) -> (bool, Option<String>) {
+    let Some(open) = shelf else { return (false, None) };
+    let Some(entry) = open.items.get(i).filter(|e| e.id == id) else { return (false, None) };
+    let uri = matches!(entry.kind, "track" | "artist" | "album" | "playlist").then(|| format!("{}:{}", entry.kind, entry.id));
+    let Some(s) = s else { return (false, uri) };
+    if usable(s).is_err() { return (false, uri); }
+    let guard = Focus::new(s.pid, proxy);
+    let ok = match open.view {
+        View::Liked => play_liked(s, &guard, open, i),
+        View::Lists => play_list(s, &guard, open, i),
+        _ => open.items[i].play.as_ref().is_some_and(invoke),
+    };
+    guard.settle(Duration::from_millis(400));
+    (ok, uri)
+}
+
+// Play inside Liked Songs, so the songs after it keep playing from there.
+fn play_liked(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
+    let id = open.items[i].id.clone();
+    let Some(grid) = liked_grid(s, &open.title) else { return false };
+    // Spotify drops rows that are scrolled far away. Page toward the song until it's back.
+    for _ in 0..40 {
+        guard.restore();
+        let rows = liked_rows(s, &grid);
+        if let Some(row) = rows.iter().find(|r| r.id == id) {
+            return row.play.as_ref().is_some_and(invoke);
+        }
+        let shown: Vec<usize> = rows.iter().filter_map(|r| open.items.iter().position(|e| e.id == r.id)).collect();
+        let step = match (shown.iter().min(), shown.iter().max()) {
+            (Some(&lo), _) if i < lo => -1,
+            (_, Some(&hi)) if i > hi => 1,
+            (None, _) => 0,
+            _ => return false,
+        };
+        if !page(s, &grid, step, None) { return false; }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    false
+}
+
+fn play_list(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
+    let title = open.items[i].name.clone();
+    let wanted = format!("Play {title}");
+    // Refresh the row: the sidebar re-renders as it scrolls.
+    let row_el = library(s).1.into_iter().find(|r| r.kind == "playlist" && r.id == open.items[i].id).map(|r| r.el)
+        .or(open.items[i].open.clone());
+    let Some(row_el) = row_el else { return false };
+    // A Play button on the library row itself plays without changing Spotify's page.
+    if let Some(row) = row_of(s, &row_el).and_then(|r| s.snapshot(&r)) {
+        let mut all = Vec::new();
+        walk(&row, &mut all);
+        if let Some(b) = all.iter().find(|e| kind(e) == UIA_ButtonControlTypeId && name(e) == wanted) {
+            if invoke(b) { return true; }
+        }
+    }
+    // Otherwise open the playlist in Spotify and press its big Play button.
+    if !invoke_up(s, &row_el) { return false; }
+    let Some(button) = s.wait_for(guard, UIA_NamePropertyId, &wanted, Some(UIA_ButtonControlTypeId), Duration::from_secs(3)) else { return false };
+    invoke(&button)
+}
+
+#[test]
+fn shelf_wants() {
+    assert_eq!(want("liked"), Some(Want::Open(View::Liked)));
+    assert_eq!(want("more"), Some(Want::More));
+    assert_eq!(want("genre:0JQ5DAqbMKFSi39LMRT0Cy"), Some(Want::Genre("0JQ5DAqbMKFSi39LMRT0Cy".into())));
+    assert_eq!(want("genre:../x"), None);
+    assert_eq!(want("genre:"), None);
+    assert_eq!(want("nope"), None);
+}
+
+#[test]
+fn shelf_links_and_uris() {
+    assert_eq!(link("https://xpui.app.spotify.com/genre/0JQ5DAqbMKFSi39LMRT0Cy"), Some(("genre", "0JQ5DAqbMKFSi39LMRT0Cy".into())));
+    assert_eq!(link("https://xpui.app.spotify.com/show/5CfCWKI5pZ28U0uOzXkDHe?si=x"), Some(("show", "5CfCWKI5pZ28U0uOzXkDHe".into())));
+    assert_eq!(link("https://xpui.app.spotify.com/playlist/a-b"), None);
+    assert_eq!(link("https://xpui.app.spotify.com/user/abc"), None);
+    assert_eq!(uri("spotify:playlist:37i9dQZF1DX"), Some(("playlist", "37i9dQZF1DX".into())));
+    assert_eq!(uri("spotify:collection:tracks"), Some(("collection", "tracks".into())));
+    assert_eq!(uri("spotify:user:jose:collection"), Some(("collection", "tracks".into())));
+    assert_eq!(uri("spotify:user:jose:folder:abc"), None);
+    assert_eq!(owner("Playlist • Jose"), "Jose");
+    assert_eq!(owner("Jose"), "Jose");
+}

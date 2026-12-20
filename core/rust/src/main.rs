@@ -9,6 +9,7 @@ mod lyrics;
 mod native;
 mod page;
 mod search;
+mod shelf;
 mod size;
 mod spots;
 mod spotify_lyrics;
@@ -41,6 +42,7 @@ enum Action {
     Lyrics(u64,String,Option<Vec<serde_json::Value>>,lyrics::Outcome,u128),
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
+    Shelf(u64, serde_json::Value),
     Liked(u64, like::Outcome),
     // The micro mode dial's page has loaded.
     DialReady,
@@ -436,6 +438,22 @@ fn main() {
                         app.script("notify('Spotify is busy. Try again.')");
                     }
                 }
+                s if s.starts_with("shelf:") && !smoke => {
+                    if let Some(want)=shelf::want(&s[6..]) {
+                        if search_tx.try_send(search::Job::Shelf(n,want)).is_err() {
+                            app.script("notify('Spotify is busy. Try again.')");
+                        }
+                    }
+                }
+                s if s.starts_with("pick:") && !smoke => {
+                    if let Some((i,id))=s[5..].split_once(':') {
+                        if let Ok(i)=i.parse::<usize>() {
+                            if search_tx.try_send(search::Job::Pick(n,i,id.to_owned())).is_err() {
+                                app.script("notify('Spotify is busy. Try again.')");
+                            }
+                        }
+                    }
+                }
                 s if s.starts_with("play:") && !smoke => {
                     if let Some((i,id))=s[5..].split_once(':') {
                         if let Ok(i)=i.parse::<usize>() {
@@ -570,6 +588,9 @@ fn main() {
             }
             Event::UserEvent(Action::Search(n,result)) if n==app.epoch => {
                 app.script(&format!("window.searchResults?.({result})"));
+            }
+            Event::UserEvent(Action::Shelf(n,result)) if n==app.epoch => {
+                app.script(&format!("window.shelfItems?.({result})"));
             }
             Event::UserEvent(Action::Refocus) => {
                 if let Some(view)=&app.view {

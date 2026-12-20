@@ -26,6 +26,7 @@ Click a name to open it.
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [spotify_lyrics.rs](rust/src/spotify_lyrics.rs) | Reads Spotify's own lyrics page |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [lyrics.rs](rust/src/lyrics.rs) | LRCLIB lyrics fallback |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [search.rs](rust/src/search.rs) | Search and play inside Spotify |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [shelf.rs](rust/src/shelf.rs) | Browse, Liked Songs and Playlists lists, read from Spotify |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [dock.rs](rust/src/dock.rs) | Docking to corners and edges, and the outline that hugs them |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [spots.rs](rust/src/spots.rs) | A learned spot for each app, with a song count as its confidence |
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ [native.rs](rust/src/native.rs) | Window shape, glass, title bar, shortcuts, spotify: links |
@@ -105,6 +106,8 @@ The page side (asking permission, switching sources, showing the reason) is `wan
 - **[search.rs](rust/src/search.rs)** has no Spotify login. It types the term into Spotify Desktop's own search box through UI Automation, reads the results page back, and presses Spotify's own Play button when you pick a result. If the button can't be reached it opens the item in Spotify instead. Every step hands keyboard focus back to the window that had it (the `Focus` guard). Only the newest search runs; plays are never dropped.
 - **[native.rs](rust/src/native.rs)** `open_spotify` handles the Open, Liked Songs and Playlists buttons with `spotify:` links.
 - The search panel in the page is in [host.js](rust/src/host.js) (`find:`, `play:`, `window.searchResults`).
+
+- **[shelf.rs](rust/src/shelf.rs)** fills the Browse, Liked Songs and Playlists buttons under the search box with lists inside Waves (four rows at a time, scroll for more). Playlists come from Spotify's Your Library sidebar (row ids like `listrow-title-spotify:playlist:<id>`), so listing them doesn't change Spotify's page. Liked Songs opens that page in Spotify and reads its track grid; Browse presses Spotify's Browse button and lists the category cards, then a category's playlists. Spotify only renders rows near its scroll spot, so "more" pages Spotify's own list down and reads the new rows. Picking a song plays it inside Liked Songs (the rest keeps playing from there). Runs on the search worker with the same `Focus` guard. Page messages: `shelf:liked|lists|browse|more|genre:<id>`, `pick:<i>:<id>`; reply `window.shelfItems({view,title,from,done,items,error})`.
 
 ### Window, glass and resizing
 - **[native.rs](rust/src/native.rs)** holds the Windows-only pieces: single instance, the window region (`shape`, per-corner radii matched in [host.css](rust/src/host.css)), snapping while dragging (`watch_placement`), hiding the classic title bar, the glass blur behind the window (`backdrop`), global shortcuts (`hotkeys`) and `spotify:` links.

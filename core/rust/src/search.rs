@@ -30,6 +30,9 @@ pub enum Job {
     Play(u64, usize, String),
     // Like the playing song, whose title the page shows (see like.rs).
     Like(u64, String),
+    // Browse, Liked Songs and Playlists (see shelf.rs).
+    Shelf(u64, crate::shelf::Want),
+    Pick(u64, usize, String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -129,7 +132,7 @@ impl Spotify {
     }
 
     // Wait for an element while keeping focus where the person left it.
-    fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str,
+    pub(crate) fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str,
         control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
         let root = self.root()?;
         let mut cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
@@ -147,7 +150,7 @@ impl Spotify {
     }
 
     // Read a results subtree in one cross-process call.
-    fn snapshot(&self, el: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+    pub(crate) fn snapshot(&self, el: &IUIAutomationElement) -> Option<IUIAutomationElement> {
         unsafe {
             let request = self.client.CreateCacheRequest().ok()?;
             for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_ValueValuePropertyId, UIA_AutomationIdPropertyId] {
@@ -207,11 +210,11 @@ impl Focus {
     }
 }
 
-fn name(el: &IUIAutomationElement) -> String {
+pub(crate) fn name(el: &IUIAutomationElement) -> String {
     unsafe { el.CachedName().map(|s| s.to_string()).unwrap_or_default() }
 }
 
-fn kind(el: &IUIAutomationElement) -> UIA_CONTROLTYPE_ID {
+pub(crate) fn kind(el: &IUIAutomationElement) -> UIA_CONTROLTYPE_ID {
     unsafe { el.CachedControlType().unwrap_or_default() }
 }
 
@@ -220,7 +223,7 @@ fn href(el: &IUIAutomationElement) -> Option<(Kind, String)> {
     link(&BSTR::try_from(&value).ok()?.to_string())
 }
 
-fn children(el: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+pub(crate) fn children(el: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
     let mut out = Vec::new();
     unsafe {
         if let Ok(list) = el.GetCachedChildren() {
@@ -233,9 +236,9 @@ fn children(el: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
 }
 
 #[derive(Default)]
-struct Row { links: Vec<(Kind, String, String)>, play: Option<IUIAutomationElement>, plays: Vec<(String, IUIAutomationElement)> }
+pub(crate) struct Row { pub(crate) links: Vec<(Kind, String, String)>, pub(crate) play: Option<IUIAutomationElement>, plays: Vec<(String, IUIAutomationElement)> }
 
-fn gather(el: &IUIAutomationElement, row: &mut Row) {
+pub(crate) fn gather(el: &IUIAutomationElement, row: &mut Row) {
     let control = kind(el);
     if control == UIA_HyperlinkControlTypeId {
         if let Some((k, id)) = href(el) { row.links.push((k, id, name(el))); }
@@ -375,7 +378,9 @@ fn next(rx: &Receiver<Job>, first: Job) -> Option<Job> {
     loop {
         match rx.try_recv() {
             Ok(newer) => {
-                if matches!(job, Job::Play(..) | Job::Like(..)) { return Some(job); }
+                if matches!(job, Job::Play(..) | Job::Like(..) | Job::Pick(..)) { return Some(job); }
+                // Opening a view wins over a "load more" that arrives right behind it.
+                if matches!(newer, Job::Shelf(_, crate::shelf::Want::More)) && matches!(job, Job::Shelf(..)) { continue; }
                 job = newer;
             }
             Err(TryRecvError::Empty) => return Some(job),
@@ -393,9 +398,10 @@ pub fn start(proxy: tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSende
         }).flatten();
         let mut spotify: Option<Spotify> = None;
         let mut last: Vec<Item> = Vec::new();
+        let mut shelf: Option<crate::shelf::Shelf> = None;
         while let Ok(first) = rx.recv() {
             let Some(job) = next(&rx, first) else { break };
-            if spotify.as_ref().is_some_and(|s| !s.alive()) { spotify = None; last.clear(); }
+            if spotify.as_ref().is_some_and(|s| !s.alive()) { spotify = None; last.clear(); shelf = None; }
             if spotify.is_none() { spotify = client.as_ref().and_then(Spotify::find); }
             let out = match (job, &spotify) {
                 (Job::Find(n, term), None) => crate::Action::Search(n, failure(&term, "Open Spotify Desktop to search.")),
@@ -403,6 +409,12 @@ pub fn start(proxy: tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSende
                     Ok(items) => { let v = json(&term, term.is_empty(), &items); last = items; crate::Action::Search(n, v) }
                     Err(text) => { last.clear(); crate::Action::Search(n, failure(&term, text)) }
                 },
+                (Job::Shelf(n, _), None) => crate::Action::Shelf(n, crate::shelf::failure("", "Open Spotify Desktop to see your music.")),
+                (Job::Shelf(n, want), Some(s)) => crate::Action::Shelf(n, crate::shelf::run(s, want, &mut shelf, &proxy)),
+                (Job::Pick(n, i, id), s) => {
+                    let (ok, uri) = crate::shelf::pick(s.as_ref(), shelf.as_mut(), i, &id, &proxy);
+                    crate::Action::Played(n, ok, uri)
+                }
                 (Job::Like(n, title), s) => crate::Action::Liked(n, crate::like::run(s.as_ref(), &title)),
                 (Job::Play(n, i, id), s) => {
                     let item = last.get(i).filter(|it| it.id == id);
