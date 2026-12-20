@@ -5,7 +5,7 @@
 //
 // Apps are filed under a fingerprint of their exe name (see `key`), never the name itself or
 // window titles, in %APPDATA%\Waves\spots.json. It never leaves the PC.
-use crate::dock::{Anchor, Axis};
+use crate::dock::{axis_json, axis_parse, Anchor};
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// Songs in one spot, without moving Waves, before it is trusted: about two albums.
@@ -126,25 +126,6 @@ fn path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Waves").join("spots.json"))
 }
 
-fn axis_json(a: Axis) -> serde_json::Value {
-    match a {
-        Axis::Start => "start".into(),
-        Axis::Center => "center".into(),
-        Axis::End => "end".into(),
-        Axis::Free(f) => ((f * 10000.).round() / 10000.).into(),
-    }
-}
-
-fn axis_parse(v: &serde_json::Value) -> Option<Axis> {
-    Some(match v.as_str() {
-        Some("start") => Axis::Start,
-        Some("center") => Axis::Center,
-        Some("end") => Axis::End,
-        Some(_) => return None,
-        None => Axis::Free(v.as_f64().filter(|f| f.is_finite())?.clamp(0., 1.)),
-    })
-}
-
 fn to_json(apps: &BTreeMap<String, Spot>) -> String {
     let map: serde_json::Map<String, serde_json::Value> = apps
         .iter()
@@ -188,6 +169,7 @@ fn parse(text: &str) -> BTreeMap<String, Spot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::Axis;
 
     const BR: Anchor = Anchor { monitor: (0, 0), h: Axis::End, v: Axis::End };
     const TL: Anchor = Anchor { monitor: (0, 0), h: Axis::Start, v: Axis::Start };
