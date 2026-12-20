@@ -291,8 +291,7 @@
   library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search" placeholder="What do you want to play?" maxlength="120" autocomplete="off" spellcheck="false">' +
     '<button type="button" id="openSearch" title="Open this search in Spotify">Open</button></div>' +
     '<div id="results" role="list" aria-live="polite"></div>' +
-    '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button>' +
-    '<button type="button" id="shelfLook" hidden></button></div>'
+    '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>'
   const query = get('#spotifySearch input'), results = get('#results')
   const groups = [['track','Songs'],['artist','Artists'],['album','Albums'],['playlist','Playlists']]
   let pending, shown = null
@@ -368,31 +367,11 @@
   const tabs = {browse:get('#browse'), liked:get('#liked'), lists:get('#lists')}
   const titles = {browse:'Browse', liked:'Liked Songs', lists:'Playlists'}
   let shelf = null
-  // List or grid follows Waves' size: a list when narrow, tiles once it's wide (Browse is always tiles). The button
-  // overrides that; picking what the size would pick anyway goes back to automatic.
-  const look = get('#shelfLook')
-  let manual = null
-  try { manual = localStorage.getItem('wavesShelfLook') } catch {}
-  // Browse categories are short names, so they're tiles at every size.
-  const autoLook = () => shelf?.view === 'browse' || document.documentElement.dataset.layout === 'wide' ? 'grid' : 'list'
-  const effective = () => manual || autoLook()
-  function paintLook() {
-    const now = effective()
-    results.dataset.look = now
-    look.textContent = now === 'grid' ? '☰' : '▦'
-    look.title = look.ariaLabel = now === 'grid' ? 'Show as a list' : 'Show as a grid'
-    if (shelf && nearEnd()) loadMore()
-  }
-  look.onclick = () => {
-    const next = effective() === 'grid' ? 'list' : 'grid'
-    manual = next === autoLook() ? null : next
-    try { manual ? localStorage.setItem('wavesShelfLook', manual) : localStorage.removeItem('wavesShelfLook') } catch {}
-    paintLook()
-  }
-  new MutationObserver(paintLook).observe(document.documentElement, {attributes:true, attributeFilter:['data-layout']})
+  // Each view looks the way Spotify shows it: Browse and a category's cards are tiles,
+  // Liked Songs and Playlists are lists (like Spotify's track list and Your Library).
+  const paintLook = () => { results.dataset.look = shelf && /^(browse|genre)$/.test(shelf.view) ? 'grid' : 'list' }
   function leaveShelf() {
     shelf = null
-    look.hidden = true
     delete results.dataset.shelf
     for (const tab of Object.values(tabs)) tab.setAttribute('aria-pressed','false')
   }
@@ -402,7 +381,6 @@
     for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',String(name === tab))
     shelf = {view, done:false, loading:true, count:0}
     results.dataset.shelf = view
-    look.hidden = false
     paintLook()
     results.scrollTop = 0
     status('Loading ' + (view === 'genre' ? genre.name : titles[view]) + '…')
@@ -452,7 +430,6 @@
     return results.scrollTop + results.clientHeight >= results.scrollHeight - 96
   }
   results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
-  paintLook()
   window.shelfItems = r => {
     if (library.hidden || !shelf || r.view !== shelf.view) return
     shelf.loading = false
