@@ -28,6 +28,8 @@ pub enum Job {
     // An empty term asks for Spotify's recent searches.
     Find(u64, String),
     Play(u64, usize, String),
+    // Like the playing song, whose title the page shows (see like.rs).
+    Like(u64, String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -373,7 +375,7 @@ fn next(rx: &Receiver<Job>, first: Job) -> Option<Job> {
     loop {
         match rx.try_recv() {
             Ok(newer) => {
-                if matches!(job, Job::Play(..)) { return Some(job); }
+                if matches!(job, Job::Play(..) | Job::Like(..)) { return Some(job); }
                 job = newer;
             }
             Err(TryRecvError::Empty) => return Some(job),
@@ -401,6 +403,7 @@ pub fn start(proxy: tao::event_loop::EventLoopProxy<crate::Action>) -> SyncSende
                     Ok(items) => { let v = json(&term, term.is_empty(), &items); last = items; crate::Action::Search(n, v) }
                     Err(text) => { last.clear(); crate::Action::Search(n, failure(&term, text)) }
                 },
+                (Job::Like(n, title), s) => crate::Action::Liked(n, crate::like::run(s.as_ref(), &title)),
                 (Job::Play(n, i, id), s) => {
                     let item = last.get(i).filter(|it| it.id == id);
                     let ok = matches!((s, item), (Some(s), Some(it)) if play(s, it, &proxy));

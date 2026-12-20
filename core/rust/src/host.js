@@ -148,7 +148,8 @@
     up: () => get('#play').click(),
     right: () => get('#next').click(),
     left: () => get('#prev').click(),
-    down: () => notify('Liking songs from Waves is coming soon'),
+    // Spotify Desktop's own like button for this song (core like.rs); never un-likes.
+    down: () => current ? send('like:' + current.title) : notify('Nothing playing to like'),
   }
   function act(way) {
     gestures[way]?.()
@@ -156,7 +157,7 @@
     setTimeout(() => { if (root.dataset.acted === way) delete root.dataset.acted }, 420)
   }
   for (const art of [cover, placeholder]) {
-    art.title = 'Drag to move · Hold, then swipe up, left or right to play, go back or skip · Double-click for controls or banner · Triple-click for artwork only'
+    art.title = 'Drag to move · Hold, then swipe up to play, left or right to go back or skip, down to like · Double-click for controls or banner · Triple-click for artwork only'
     art.addEventListener('pointerdown', e => {
       if (e.button !== 0) return
       clearTimeout(pendingDouble)
@@ -203,10 +204,11 @@
       notify('Volume ' + n + '%')
     }, {passive: false})
   }
-  // Keys on the tile: Space play/pause, Left/Right previous/next.
+  window.liked = text => notify(text)
+  // Keys on the tile: Space play/pause, Left/Right previous/next, L like.
   document.addEventListener('keydown', e => {
     if (!tileMode() || e.ctrlKey || e.altKey || e.metaKey) return
-    const way = {' ': 'up', ArrowRight: 'right', ArrowLeft: 'left'}[e.key]
+    const way = {' ': 'up', ArrowRight: 'right', ArrowLeft: 'left', l: 'down', L: 'down'}[e.key]
     if (!way) return
     e.preventDefault()
     act(way)

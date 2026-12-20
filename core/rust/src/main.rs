@@ -3,6 +3,7 @@ mod media;
 mod motion;
 mod audio;
 mod dock;
+mod like;
 mod lyrics;
 mod native;
 mod page;
@@ -39,6 +40,7 @@ enum Action {
     Lyrics(u64,String,Option<Vec<serde_json::Value>>,lyrics::Outcome,u128),
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
+    Liked(u64, like::Outcome),
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
     Dock(native::Placement),
@@ -428,6 +430,12 @@ fn main() {
                         app.script("notify('Search busy. Keep typing.')");
                     }
                 }
+                s if s.starts_with("like:") && !smoke => {
+                    let title = s[5..].trim();
+                    if title.chars().count() <= 300 && search_tx.try_send(search::Job::Like(n, title.to_owned())).is_err() {
+                        app.script("notify('Spotify is busy. Try again.')");
+                    }
+                }
                 s if s.starts_with("play:") && !smoke => {
                     if let Some((i,id))=s[5..].split_once(':') {
                         if let Ok(i)=i.parse::<usize>() {
@@ -560,6 +568,9 @@ fn main() {
                     let _=view.focus();
                     app.script("window.refocusSearch?.()");
                 }
+            }
+            Event::UserEvent(Action::Liked(n,outcome)) if n==app.epoch => {
+                app.script(&format!("window.liked?.({})", serde_json::json!(outcome.notice())));
             }
             Event::UserEvent(Action::Played(n,ok,uri)) if n==app.epoch => {
                 if !ok {
