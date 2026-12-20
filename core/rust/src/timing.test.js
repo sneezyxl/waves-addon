@@ -77,7 +77,7 @@ function recorder() {
     waiting:{}, library:{hidden:true}, idle:false, get:()=>({onchange(){}}),
     document:{documentElement:{style:{setProperty(){}}}}, spotifyState:'on',
     MutationObserver:class {observe(){} disconnect(){}}, activeSchedule:null,
-    displayed:[], replay:null, WavesTiming:T, notify:t=>notices.push(t),
+    displayed:lines, replay:null, WavesTiming:T, notify:t=>notices.push(t),
     send:m=>messages.push(m), stopClock:()=>{ctx.anchor=null}, loadLines(){},
     receive(){}, fitTitles(){}, updateClock(){}, remember(){}, recordRevision(){}
   }
@@ -86,6 +86,7 @@ function recorder() {
   ctx.benchButton.onclick()
   const deliver = (type,payload)=>ctx.window.deliver({type,payload})
   return {
+    repopulate:()=>{ctx.displayed=lines},
     track:(changes={})=>deliver('track_updated',{...ctx.current,trackId:'b',durationMs:140000,...changes}),
     tick:positionMs=>deliver('timeline_tick',{trackId:ctx.current.trackId,playing:true,positionMs}),
     batch:()=>ctx.window.benchFrames({frames:[[-40,-50,2,[]]],ago:0}),
@@ -97,13 +98,19 @@ function recorder() {
   const r = recorder()
   r.track()
   assert(!r.messages.includes('bench:off'), 'Recorder disarmed on duration correction: '+r.notices.join(', '))
+  r.repopulate()
   r.tick(500)
   r.batch()
   r.tick(139500)
+  r.batch()
+  r.track({trackId:'c',durationMs:141000})
   r.tick(0)
   assert.equal(r.saves().length,1)
-  assert.equal(r.saves()[0].frames.length,1)
+  assert.equal(r.saves()[0].frames.length,2)
   assert.equal(r.saves()[0].stopReason,'repeat')
+  assert.equal(r.saves()[0].track.durationMs,140000)
+  assert.equal(r.saves()[0].lines.length,2)
+  assert.equal(r.saves()[0].lastLines,undefined)
 }
 {
   const r = recorder()
@@ -121,3 +128,22 @@ for(const reason of ['manual','ended']) {
   assert.equal(r.saves()[0].frames.length,1)
 }
 console.log('Recorder lifecycle checks passed')
+
+const {recover,cluster,align}=require('./probe.js')
+const phones=['S','K','EY','T']
+const emissions='_ S K EY EY T _ S K EY T _'.split(' ').map(p=>({[p]:1}))
+assert.deepEqual(align([phones,phones],emissions,10),[{startMs:10,endMs:60},{startMs:70,endMs:110}])
+assert.equal(align([['S'],['S']],[{S:1},{S:1}],10),null)
+assert.equal(align([phones],[{_:1},{_:1}],10),null)
+assert.equal(align([phones],emissions.slice(0,4),10),null)
+const bands=Array.from({length:45},(_,i)=>[i*10,-45,-35,0,
+  Array.from({length:12},(_,k)=>k>=9 && i>=10 && i<18?-35:k>=2 && k<7 && i>=22?-32:-60)])
+assert.equal(cluster(bands,110).highMs,100)
+assert.equal(cluster(bands.map((r,i)=>i>10 && i<18?bands[0].map((x,j)=>j?x:r[0]):r),110),null)
+assert.equal(cluster(bands.map(r=>r.slice(0,4)),110),null)
+const incomplete={lines:[],revisions:[{starts:[0]}],schedules:[{line:0,startMs:0,offsets:[0,100,200]}],
+  words:[{line:0,word:0,text:'one'}]}
+assert.throws(()=>recover(incomplete))
+incomplete.words.push({line:0,word:1,text:'two'})
+assert.equal(recover(incomplete).lines[0].text,'one two')
+console.log('Recovery, acoustic probe and CTC checks passed')
