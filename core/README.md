@@ -27,3 +27,14 @@ Open Task Manager with Ctrl+Shift+Esc. In Processes expand Waves to see its WebV
 The core CI log reports synthetic timings under `WAVES PERF`. For optimized local measurements run `cargo test --release --locked --manifest-path rust/Cargo.toml -- --show-output --test-threads=1` from core. Compare the same build profile on the same machine. The lyric test times Rust highlight updates on 256 lines. The playlist test measures decoding a near-limit cached song and checks the 128-song, 8 MiB encoded payload budget across 512 insertions. No cache survives exit. Timings exclude Spotify reads, network and rendering. Treat them as trends because shared runner load varies.
 
 During the Windows smoke test, hidden2 is the warmed baseline. CI flags a metric if both samples exceed baseline by more than 4 MiB of host private memory, 16 MiB across the process tree, or 32 host handles. These are initial regression thresholds. A short smoke test can miss slow leaks, so repeat the playback checks above for longer sessions.
+
+## Check lyric status
+
+With Waves visible and lyrics open, press **Ctrl+Alt+F9**. The existing notification shows the latest Spotify state and, when used, the LRCLIB result and worker time in milliseconds. The shortcut makes no requests. Reports stay in memory and contain no song names, lyrics or URLs.
+
+- **Spotify no timing** means the page had lines but no usable highlight after the grace period. A stationary highlight is valid.
+- **LRCLIB off** means lookups have not been enabled. **Exact match**, **search match** and **cache hit** identify the successful source.
+- **Recording mismatch** means search returned candidates but none passed the recording checks. **Plain lyrics only** means text was found without usable sync. **No lyrics found** describes this lookup only.
+- **Connection failed**, **rate limited**, **HTTP** and **response limit reached** indicate request problems. **Invalid response or timing** indicates unreadable data.
+
+The shortcut is global while Waves runs. If Windows reports a shortcut conflict, the other controls still work.

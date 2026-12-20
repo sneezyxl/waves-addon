@@ -251,6 +251,7 @@ pub fn hotkeys(proxy: EventLoopProxy<Action>) {
             (VK_RIGHT as u32, "Right"),
             (VK_DOWN as u32, "Down"),
             (VK_UP as u32, "Up"),
+            (VK_F9 as u32, "F9"),
         ];
         let mut failed = Vec::new();
         for (i, (key, name)) in keys.iter().enumerate() {
@@ -286,6 +287,7 @@ pub fn hotkeys(proxy: EventLoopProxy<Action>) {
                 5 => Action::Key(Control::Next),
                 6 => Action::Key(Control::Jump(-10000)),
                 7 => Action::Key(Control::Jump(10000)),
+                8 => Action::LyricStatus,
                 _ => continue,
             };
             if proxy.send_event(action).is_err() {

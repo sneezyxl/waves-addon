@@ -34,7 +34,8 @@ enum Action {
     Hide,
     CanRestore,
     Volume(u64, Option<u8>),
-    Lyrics(u64,String,Option<Vec<serde_json::Value>>),
+    LyricStatus,
+    Lyrics(u64,String,Option<Vec<serde_json::Value>>,lyrics::Outcome,u128),
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
     Refocus,
@@ -65,6 +66,8 @@ struct Host {
     spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
     spotify_wanted: bool,
     spotify_lines: spotify_lyrics::Timing,
+    spotify_status: &'static str,
+    lyric_status: Option<String>,
     // Last known playback clock: position, playing, when it was received, duration.
     clock: (u64, bool, Instant, u64),
     // Window size the page needs and the size the person chose by dragging an edge.
@@ -116,6 +119,8 @@ impl Host {
     fn want_spotify(&mut self, on: bool) {
         if self.spotify_wanted == on { return; }
         self.spotify_wanted = on;
+        self.spotify_status = "waiting";
+        self.lyric_status = None;
         self.spotify_lines.reset();
         if let Some(tx) = &self.spotify_tx { let _ = tx.send(on); }
     }
@@ -162,6 +167,8 @@ impl Host {
     fn new_song(&mut self, id: &str) {
         if id.is_empty() || id == self.song { return; }
         self.song = id.to_owned();
+        self.spotify_status = "waiting";
+        self.lyric_status = None;
         let (Some(front), Some(anchor)) = (self.front.clone(), self.dock.anchor) else { return };
         if self.spots.played(&spots::key(&front), anchor, self.look()) {
             let name = front.trim_end_matches(".exe");
@@ -204,6 +211,20 @@ impl Host {
         }
     }
 
+    fn lyric_report(&self) -> String {
+        if !self.connected { return "Waiting for Spotify playback".into(); }
+        if !self.spotify_wanted { return "Open lyrics to check sync".into(); }
+        if self.track.is_none() { return "Missing track metadata".into(); }
+        let mut report = format!("Spotify {}", self.spotify_status);
+        if let Some(status) = &self.lyric_status {
+            report.push_str(" · LRCLIB ");
+            report.push_str(status);
+        } else if !self.lyrics_on && self.spotify_status != "synced" {
+            report.push_str(" · LRCLIB off");
+        }
+        report
+    }
+
     fn command(&self, c: Control) {
         if let Some(tx) = &self.tx {
             if tx.try_send(Request::Command(c)).is_err() {
@@ -218,6 +239,8 @@ impl Host {
                 self.connected = false;
                 self.idle = Some(Instant::now() + Duration::from_secs(10));
                 self.track=None;
+                self.lyric_status = None;
+                self.spotify_status = "waiting";
                 self.script("deliver(null)");
             }
             Output::Waiting => {}
@@ -298,6 +321,8 @@ fn main() {
         spotify_tx: None,
         spotify_wanted: false,
         spotify_lines: Default::default(),
+        spotify_status: "waiting",
+        lyric_status: None,
         clock: (0, false, Instant::now(), 0),
         layout: size::Layout::new(chosen, !smoke),
         dock,
@@ -367,7 +392,10 @@ fn main() {
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
+                            app.lyric_status = Some("busy".into());
                             app.script("lyricError('Busy. Reopen lyrics to retry.')");
+                        } else {
+                            app.lyric_status = Some("loading".into());
                         }
                     } else { app.script("lyricError('Missing artist or title')"); }
                 }
@@ -438,6 +466,9 @@ fn main() {
             Event::UserEvent(Action::Volume(n,level)) if n==app.epoch && app.connected => {
                 app.script(&format!("setSpotifyVolume({})",serde_json::json!(level)));
             }
+            Event::UserEvent(Action::LyricStatus) if app.ready && !app.hidden => {
+                app.script(&format!("notify({})", serde_json::json!(app.lyric_report())));
+            }
             Event::UserEvent(Action::SpotifyLyrics(state)) if app.spotify_wanted && app.ready => match state {
                 spotify_lyrics::State::Lines(page) => {
                     if let Some(id)=app.track.as_ref().map(|t| t.0.clone()) {
@@ -446,24 +477,31 @@ fn main() {
                         use spotify_lyrics::SyncUpdate;
                         match app.spotify_lines.observe(&id,page,at,app.clock.3,Instant::now()) {
                             SyncUpdate::Show(rows) => {
+                                app.spotify_status = "synced";
+                                app.lyric_status = None;
                                 app.script("window.spotifyLyrics?.(true)");
                                 app.media(Output::Event(lyrics::event(&id,rows)));
                             }
-                            SyncUpdate::Fallback => app.script("window.spotifyLyrics?.(false)"),
+                            SyncUpdate::Fallback => {
+                                app.spotify_status = "no timing";
+                                app.script("window.spotifyLyrics?.(false)");
+                            }
                             SyncUpdate::Keep => {}
                         }
                     }
                 }
                 spotify_lyrics::State::Off(why) => {
                     app.spotify_lines.reset();
+                    app.spotify_status = if why.contains("minimized") { "minimized" } else { "unavailable" };
                     let closed=why==spotify_lyrics::CLOSED;
                     app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
             },
             // Discard late results after closing the pane or restoring Spotify sync.
-            Event::UserEvent(Action::Lyrics(n,id,lines)) if n==app.epoch && app.ready &&
+            Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
                 app.spotify_wanted && app.lyrics_on && !app.spotify_lines.synced(&id) &&
                 app.track.as_ref().is_some_and(|(current,_)| *current==id) => {
+                app.lyric_status = Some(format!("{} ({} ms)", outcome.label(), ms));
                 match lines {
                     Some(rows) => app.media(Output::Event(lyrics::event(&id,rows))),
                     None => app.script("lyricError('LRCLIB unavailable. Reopen lyrics to retry.')"),

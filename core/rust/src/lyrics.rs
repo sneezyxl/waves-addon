@@ -12,7 +12,7 @@ fn handle(h: *mut c_void) -> Option<Handle> {
 fn wide(s:&str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
 
 // Only the fixed HTTPS endpoint receives track metadata. No redirects or browser cookies.
-fn get(path:&str) -> Option<Value> {
+fn get(path:&str, failure: &mut Outcome) -> Option<Value> {
     unsafe {
         let session = handle(WinHttpOpen(wide("Waves/0.1.0 (github.com/sneezyxl/waves-addon)").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,null(),null(),0))?;
@@ -29,16 +29,26 @@ fn get(path:&str) -> Option<Value> {
         if WinHttpQueryHeaders(req.0,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
             null(),(&mut status as *mut u32).cast(),&mut size,null_mut())==0 { return None; }
         if status==404 { return Some(Value::Null); }
-        if status!=200 { return None; }
+        if status!=200 { *failure = Outcome::Http(status); return None; }
         let mut buf = [0u8;8192];
         let mut body = Vec::new();
         let start = Instant::now();
         while body.len() <= 512*1024 && start.elapsed().as_secs()<12 {
             let mut n = 0;
             if WinHttpReadData(req.0,buf.as_mut_ptr().cast(),8192,&mut n)==0 { return None; }
-            if n==0 { return serde_json::from_slice(&body).ok(); }
+            if n==0 {
+                let Ok(data) = serde_json::from_slice::<Value>(&body) else {
+                    *failure = Outcome::Invalid;
+                    return None;
+                };
+                if (path.starts_with("/api/search?") && data.is_array()) ||
+                    (path.starts_with("/api/get?") && data.is_object()) { return Some(data); }
+                *failure = Outcome::Invalid;
+                return None;
+            }
             body.extend_from_slice(&buf[..n as usize]);
         }
+        *failure = Outcome::Limit;
     }
     None
 }
@@ -89,22 +99,60 @@ pub fn event(id:&str,lines:Vec<Value>) -> Value {
     json!({"type":"lyrics_updated","payload":{"trackId":id,"lines":lines}})
 }
 
+// Only fixed categories, numeric HTTP status and elapsed time leave the worker
+// as diagnostic data. Never retain a URL, track name or lyric in a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Exact, Search, CacheHit, Plain, Instrumental, Mismatch, Missing, NoDuration,
+    Invalid, Limit, Network, Http(u32),
+}
+
+impl Outcome {
+    pub fn label(self) -> String {
+        match self {
+            Self::Exact => "exact match",
+            Self::Search => "search match",
+            Self::CacheHit => "cache hit",
+            Self::Plain => "plain lyrics only",
+            Self::Instrumental => "instrumental",
+            Self::Mismatch => "recording mismatch",
+            Self::Missing => "no lyrics found",
+            Self::NoDuration => "duration unavailable",
+            Self::Invalid => "invalid response or timing",
+            Self::Limit => "response limit reached",
+            Self::Network => "connection failed",
+            Self::Http(429) => "rate limited (429)",
+            Self::Http(code) => return format!("HTTP {code}"),
+        }.into()
+    }
+}
+
+fn unavailable(item: &Value) -> Outcome {
+    let present = |key: &str| item[key].as_str().is_some_and(|s| !s.trim().is_empty());
+    if item["instrumental"] == true { Outcome::Instrumental }
+    else if present("syncedLyrics") { Outcome::Invalid }
+    else if present("plainLyrics") { Outcome::Plain }
+    else { Outcome::Missing }
+}
+
 fn normalized(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<Vec<Value>> {
+fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<(Vec<Value>, Outcome)> {
     let exact = fetch(path)?;
-    if exact["instrumental"] == true { return Some(vec![]); }
+    let mut reason = unavailable(&exact);
+    if reason == Outcome::Instrumental { return Some((vec![], reason)); }
     let rows = parse(exact["syncedLyrics"].as_str().unwrap_or(""));
-    if !rows.is_empty() { return Some(rows); }
+    if !rows.is_empty() { return Some((rows, Outcome::Exact)); }
 
     // One album-independent search after a miss or unsynced result. Never
     // retry network failures/rate limits or guess a version without duration.
     let query = path.strip_prefix("/api/get?")?;
     let fields: std::collections::HashMap<_,_> = url::form_urlencoded::parse(query.as_bytes()).collect();
     let Some(seconds) = fields.get("duration").and_then(|s| s.parse::<f64>().ok()) else {
-        return Some(vec![]);
+        if reason == Outcome::Missing { reason = Outcome::NoDuration; }
+        return Some((vec![], reason));
     };
     let title = fields.get("track_name")?;
     let artist = fields.get("artist_name")?;
@@ -112,21 +160,29 @@ fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<Ve
     search.append_pair("track_name", title).append_pair("artist_name", artist);
     let results = fetch(&format!("/api/search?{}", search.finish()))?;
     let (title, artist) = (normalized(title), normalized(artist));
+    if exact.is_null() && results.as_array().is_some_and(|items| !items.is_empty()) {
+        reason = Outcome::Mismatch;
+    }
     let mut best = Vec::new();
     let mut distance = f64::INFINITY;
     for item in results.as_array().into_iter().flatten().take(20) {
         let Some(duration) = item["duration"].as_f64() else { continue };
         let delta = (duration - seconds).abs();
-        if delta > 2.0 || delta >= distance || item["instrumental"] == true ||
+        if delta > 2.0 || delta >= distance ||
             normalized(item["trackName"].as_str().unwrap_or("")) != title ||
             normalized(item["artistName"].as_str().unwrap_or("")) != artist { continue; }
+        if matches!(reason, Outcome::Missing | Outcome::Mismatch) {
+            reason = unavailable(item);
+        }
+        if item["instrumental"] == true { continue; }
         let lines = parse(item["syncedLyrics"].as_str().unwrap_or(""));
         if !lines.is_empty() {
             best = lines;
             distance = delta;
         }
     }
-    Some(best)
+    if !best.is_empty() { reason = Outcome::Search; }
+    Some((best, reason))
 }
 
 // Keep a playlist in memory without retaining a JSON object tree per song.
@@ -138,15 +194,15 @@ const MAX_BYTES: usize = 64 * 1024;
 struct Cache(std::collections::VecDeque<(String, Box<[u8]>)>);
 
 impl Cache {
-    fn resolve(&mut self, path: String, fetch: impl FnMut(&str) -> Option<Value>) -> Option<Vec<Value>> {
+    fn resolve(&mut self, path: String, fetch: impl FnMut(&str) -> Option<Value>) -> Option<(Vec<Value>, Outcome)> {
         if let Some(index) = self.0.iter().position(|(key, _)| key == &path) {
             let entry = self.0.remove(index)?;
             if let Ok(rows) = serde_json::from_slice(&entry.1) {
                 self.0.push_back(entry);
-                return Some(rows);
+                return Some((rows, Outcome::CacheHit));
             }
         }
-        let rows = lookup(&path, fetch)?;
+        let (rows, outcome) = lookup(&path, fetch)?;
         if !rows.is_empty() {
             if let Ok(bytes) = serde_json::to_vec(&rows) {
                 if bytes.len() <= MAX_BYTES {
@@ -155,7 +211,7 @@ impl Cache {
                 }
             }
         }
-        Some(rows)
+        Some((rows, outcome))
     }
 }
 
@@ -167,8 +223,13 @@ pub fn start(proxy:tao::event_loop::EventLoopProxy<crate::Action>)
         while let Ok(mut job)=rx.recv() {
             while let Ok(newer)=rx.try_recv() { job=newer; }
             let (epoch,id,path)=job;
-            let lines = cache.resolve(path, get);
-            let _=proxy.send_event(crate::Action::Lyrics(epoch,id,lines));
+            let start = Instant::now();
+            let mut outcome = Outcome::Network;
+            let lines = cache.resolve(path, |url| get(url, &mut outcome)).map(|(rows, result)| {
+                outcome = result;
+                rows
+            });
+            let _=proxy.send_event(crate::Action::Lyrics(epoch,id,lines,outcome,start.elapsed().as_millis()));
         }
     });
     tx
@@ -203,7 +264,7 @@ fn search_ignores_album_but_checks_artist_version_and_duration() {
             candidate(" a&b ","a+b",120.3,"best")
         ]))
     }).unwrap();
-    assert_eq!(rows, parse("[00:03]best"));
+    assert_eq!(rows, (parse("[00:03]best"), Outcome::Search));
 }
 
 #[test]
@@ -214,16 +275,17 @@ fn misses_retry_successes_cache_and_errors_stop() {
     assert!(cache.resolve(path.into(), |url| {
         assert_eq!(url, path);
         Some(json!({"instrumental":true}))
-    }).unwrap().is_empty());
+    }).unwrap().0.is_empty());
     let mut count = 0;
-    assert!(cache.resolve(path.into(), |_| { count += 1; Some(Value::Null) }).unwrap().is_empty());
+    assert!(cache.resolve(path.into(), |_| { count += 1; Some(Value::Null) }).unwrap().0.is_empty());
     assert_eq!(count, 2);
     let rows = cache.resolve(path.into(), |url| {
         assert_eq!(url, path);
         Some(json!({"syncedLyrics":"[00:01]ok"}))
     }).unwrap();
-    assert_eq!(rows, parse("[00:01]ok"));
-    assert_eq!(cache.resolve(path.into(), |_| panic!("cache miss")), Some(rows));
+    assert_eq!(rows.1, Outcome::Exact);
+    assert_eq!(rows.0, parse("[00:01]ok"));
+    assert_eq!(cache.resolve(path.into(), |_| panic!("cache miss")), Some((rows.0, Outcome::CacheHit)));
 }
 
 #[test]
@@ -235,11 +297,11 @@ fn playlist_cache_refreshes_hits_and_evicts_the_least_recent_song() {
     }
     for i in 0..100 {
         let hit = cache.resolve(song(i), |_| panic!("unnecessary network request")).unwrap();
-        assert_eq!(hit[0]["text"], format!("song{i}"));
+        assert_eq!(hit.0[0]["text"], format!("song{i}"));
     }
     cache.resolve(song(128), |_| Some(json!({"syncedLyrics":"[00:01]new"}))).unwrap();
     assert_eq!(cache.0.len(), 128);
-    assert_eq!(cache.resolve(song(0), |_| panic!("recent song evicted")), Some(parse("[00:01]song0")));
+    assert_eq!(cache.resolve(song(0), |_| panic!("recent song evicted")), Some((parse("[00:01]song0"), Outcome::CacheHit)));
     assert!(cache.resolve(song(100), |_| None).is_none());
 }
 
@@ -248,7 +310,7 @@ fn oversized_lyrics_are_returned_but_not_retained() {
     let mut cache = Cache::default();
     let lrc = format!("[00:01]{}\n", "x".repeat(1000)).repeat(70);
     let rows = cache.resolve("large".into(), |_| Some(json!({"syncedLyrics":lrc}))).unwrap();
-    assert_eq!(rows.len(), 70);
+    assert_eq!(rows.0.len(), 70);
     assert!(cache.0.is_empty());
 }
 
@@ -263,11 +325,35 @@ fn playlist_churn_stays_bounded() {
         let before = Instant::now();
         let hit = cache.resolve(key, |_| panic!("unexpected network request")).unwrap();
         samples.push(before.elapsed().as_micros());
-        assert_eq!(hit, rows);
+        assert_eq!(hit.1, Outcome::CacheHit);
+        assert_eq!(hit.0, rows.0);
         assert_eq!(cache.0.len(), (i + 1).min(SONGS));
         assert!(cache.0.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() <= 8 * 1024 * 1024);
     }
     samples.sort_unstable();
     println!("WAVES PERF cache hits n={} p95={}us retained={} bytes", samples.len(),
         samples[samples.len()*95/100], cache.0.iter().map(|(_, bytes)| bytes.len()).sum::<usize>());
+}
+
+#[test]
+fn diagnostic_reasons_do_not_expose_search_data() {
+    let path = "/api/get?track_name=private&artist_name=secret&duration=120";
+    let reason = |exact: Value, candidates: Value| {
+        let (rows, outcome) = lookup(path, |url| {
+            Some(if url == path { exact.clone() } else { candidates.clone() })
+        }).unwrap();
+        assert!(rows.is_empty());
+        assert!(!outcome.label().contains("private"));
+        outcome
+    };
+    assert_eq!(reason(Value::Null,json!([])),Outcome::Missing);
+    assert_eq!(reason(json!({"plainLyrics":"private"}),json!([])),Outcome::Plain);
+    assert_eq!(reason(json!({"instrumental":true}),json!([])),Outcome::Instrumental);
+    assert_eq!(reason(json!({"syncedLyrics":"invalid"}),json!([])),Outcome::Invalid);
+    assert_eq!(reason(Value::Null,json!([{"trackName":"private","artistName":"secret",
+        "duration":124,"plainLyrics":"private"}])),Outcome::Mismatch);
+    assert_eq!(reason(Value::Null,json!([{"trackName":"private","artistName":"secret",
+        "duration":120,"plainLyrics":"private"}])),Outcome::Plain);
+    assert_eq!(Outcome::Http(429).label(),"rate limited (429)");
+    assert_ne!(Outcome::Http(503).label(),Outcome::Network.label());
 }
