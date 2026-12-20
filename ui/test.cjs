@@ -118,6 +118,8 @@ function browserTest() {
     check(get('p').textContent==='Gold on the rooftops','stale lyrics')
     get('#next').click()
     check(get('#lyrics').textContent.includes('No synced'),'missing lyrics')
+    const lyricsStyle = getComputedStyle(get('#lyrics'))
+    check(lyricsStyle.scrollbarWidth==='none' && lyricsStyle.overflowY==='auto','scrollable lyrics without a scrollbar')
     get('#prev').click()
     check(index===1,'previous')
     get('#shuffle').click()
