@@ -30,9 +30,11 @@
   let lastLayout = '', extra = 0
   // The player's shape follows the window width (see host.css). A banner is one line tall.
   const shapeFor = width => width >= 720 ? 'banner' : width >= 520 ? 'wide' : width < 360 ? 'compact' : 'card'
-  let artworkOnly = false, expanded = false
+  // idle: core's automatic artwork tile (see "Idle and hover" below), separate from the
+  // person's own triple-click choice.
+  let artworkOnly = false, expanded = false, idle = false
   const measure = () => {
-    const shape = artworkOnly && !panel.hidden ? 'art' :
+    const shape = (artworkOnly || idle) && !panel.hidden ? 'art' :
       expanded && innerWidth >= 720 ? 'wide' : shapeFor(innerWidth)
     if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
     const banner = shape === 'banner' && !panel.hidden
@@ -71,7 +73,7 @@
   // Edges docked against the screen (compass letters from setDock) can't be grabbed.
   let flush = ''
   function edgeAt(x, y) {
-    if (artworkOnly) return ''
+    if (artworkOnly || idle) return ''
     const banner = document.documentElement.dataset.layout === 'banner'
     const tall = !panel.hidden && appearance.hidden && !banner
     const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
@@ -492,6 +494,7 @@
       displayed = []
       panel.hidden = true
       waiting.hidden = false
+      setIdle(false)
       return
     }
     if (event.type === 'track_updated') {
@@ -518,7 +521,11 @@
       if (lyrics.hidden) restoreLyrics()
       else loadLines()
     }
+    if (changed && idle) peek()
     if (event.type === 'timeline_tick') {
+      if (current?.durationMs > 0) {
+        document.documentElement.style.setProperty('--waves-progress', Math.min(1, p.positionMs / current.durationMs).toFixed(4))
+      }
       panel.toggleAttribute('data-paused', !p.playing)
       anchor = {...p,at:performance.now()}
       updateClock()
@@ -675,4 +682,66 @@
   }
 
   send('ready')
+
+  // Idle and hover. After a while with no pointer over Waves, no keyboard focus and no open
+  // panel or lyrics, Waves shrinks to its artwork with a thin progress line (html[data-state]
+  // = idle, --waves-progress 0..1). Resting the pointer on it brings the controls back, and a
+  // new song peeks for a few seconds. Core springs the window between the two sizes and keeps
+  // its docked corner or edge still. Event driven: timers only, nothing read from the screen.
+  // The player UI can restyle both states and switch the behaviour with window.setIdleMode.
+  const IDLE_AFTER = 10000, RECHECK = 2000, HOVER_INTENT = 150, PEEK = 5000
+  let idleTimer, hoverTimer, hovering = false, idleMode = true
+  const root = document.documentElement
+  root.dataset.state = 'active'
+  const searchPanel = get('#search-panel')
+  function busy() {
+    return root.matches(':hover') || resizing || panel.hidden || artworkOnly || !lyrics.hidden ||
+      !appearance.hidden || !sound.hidden || !library.hidden || !searchPanel.hidden ||
+      root.dataset.layout === 'banner' || !!panel.querySelector(':focus-visible')
+  }
+  function setIdle(next) {
+    if (idle === next) return
+    idle = next
+    root.dataset.state = idle ? 'idle' : 'active'
+    // Tell core first, so it springs this change instead of jumping.
+    send(idle ? 'state:idle' : 'state:active')
+    measure()
+    fitTitles()
+  }
+  function armIdle(delay = IDLE_AFTER) {
+    clearTimeout(idleTimer)
+    if (!idleMode) return
+    idleTimer = setTimeout(function check() {
+      if (idle) return
+      if (busy()) idleTimer = setTimeout(check, RECHECK)
+      else setIdle(true)
+    }, delay)
+  }
+  function wake() {
+    clearTimeout(hoverTimer)
+    setIdle(false)
+    armIdle()
+  }
+  function peek() {
+    setIdle(false)
+    armIdle(PEEK)
+  }
+  document.addEventListener('pointerover', () => {
+    if (hovering) return
+    hovering = true
+    // A pointer passing over the tile on its way elsewhere doesn't open it.
+    if (idle) hoverTimer = setTimeout(wake, HOVER_INTENT)
+  })
+  document.addEventListener('mouseleave', () => {
+    hovering = false
+    clearTimeout(hoverTimer)
+    armIdle()
+  })
+  document.addEventListener('keydown', wake, true)
+  window.setIdleMode = on => {
+    idleMode = !!on
+    if (idleMode) armIdle()
+    else wake()
+  }
+  armIdle()
 })()

@@ -64,6 +64,8 @@ struct Host {
     // Panel preference is separate from permission to query LRCLIB.
     show_lyrics: bool,
     reduce_motion: bool,
+    // The next shape change comes from the page going idle or waking.
+    idle_change: bool,
     lyrics_on: bool,
     // Spotify Desktop's own lyrics, read while the lyrics pane is open.
     spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
@@ -324,6 +326,7 @@ fn main() {
         track: None,
         show_lyrics: false,
         reduce_motion: false,
+        idle_change: false,
         lyrics_on: false,
         spotify_tx: None,
         spotify_wanted: false,
@@ -389,6 +392,8 @@ fn main() {
                         }
                     }
                 }
+                // The page's idle state changes next; its height message follows.
+                "state:idle" | "state:active" => app.idle_change = true,
                 "motion:reduce" => app.reduce_motion = true,
                 "motion:normal" => app.reduce_motion = false,
                 "pane:on" | "pane:off" => {
@@ -459,12 +464,15 @@ fn main() {
                         // Animate pane expansion only. Direct manipulation follows
                         // the pointer, and screen corrections take effect immediately.
                         let artwork_only = parts.next() == Some("art");
+                        let calm = !app.reduce_motion && !app.dock.moving && !app.layout.sizing && app.ready && app.connected;
+                        let idle_change = std::mem::take(&mut app.idle_change);
                         if app.layout.artwork_only != artwork_only {
                             app.layout.artwork_only = artwork_only;
-                            app.layout.spring = None;
-                        } else if app.layout.grow != grow && !app.reduce_motion && !app.dock.moving &&
-                            !app.layout.sizing && app.ready && app.connected {
-                            app.layout.spring = Some((app.window.inner_size().height as i32, Instant::now()));
+                            // Going idle or waking springs; the person's own tile switch is instant.
+                            if idle_change && calm { app.layout.spring_from(&app.window); }
+                            else { app.layout.spring = None; }
+                        } else if app.layout.grow != grow && calm {
+                            app.layout.spring_from(&app.window);
                         }
                         app.layout.fit(height, grow, zoom);
                         app.fit_screen();
@@ -473,6 +481,8 @@ fn main() {
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.script(&app.dock.script());
+                    // The smoke test checks the full player; nobody hovers it in CI.
+                    if smoke { app.script("window.setIdleMode?.(false)"); }
                     app.window.set_visible(true);
                     if app.show_lyrics {
                         app.script(&format!("window.resumeLyrics?.({})", app.lyrics_on));

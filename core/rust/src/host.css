@@ -149,6 +149,14 @@ header section > .ticker:hover > .scroll { animation-play-state:paused }
 /* The settle pulse after docking scales toward the docked corner or edge. */
 main, #waiting { transform-origin:var(--waves-origin,center) }
 
+/* Idle (host.js "Idle and hover"): the artwork tile with a thin progress line along the
+   bottom. The player UI can restyle html[data-state=idle|active] and use --waves-progress. */
+html[data-state=idle] main { position:relative }
+html[data-state=idle] main::after { content:""; position:absolute; left:0; bottom:0; height:3px;
+  width:calc(var(--waves-progress,0) * 100%); background:#1ed760; opacity:.9; pointer-events:none;
+  transition:width 1s linear }
+html[data-state=idle][data-still] main::after { transition:none }
+
 /* Only the unattended, paused player recedes. Input, playback and panels
    cancel the delay. Keep focus targets and the user's opacity setting intact. */
 body { overflow:auto; scrollbar-width:none }
