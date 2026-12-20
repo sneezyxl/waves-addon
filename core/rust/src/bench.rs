@@ -211,8 +211,29 @@ mod capture {
         }
     }
 
-    // Each report: loudness frames (vocal dB, bass dB) and how long ago the last one ended.
-    pub struct Report { pub frames: Vec<Frame>, pub ago_ms: f64 }
+    // Each report: loudness frames (vocal dB, bass dB), how long ago the last one ended,
+    // and how long ago each tap-along key press happened.
+    pub struct Report { pub frames: Vec<Frame>, pub ago_ms: f64, pub taps_ago_ms: Vec<f64> }
+
+    // Tap-along keys are read here, whatever window has focus (a game, Spotify, or Waves
+    // in click-through), only while a benchmark records. Nothing is blocked or changed.
+    // Any key counts except modifiers, Tab, Escape, mouse buttons and Ctrl/Alt/Win combos.
+    struct Keys([bool; 256]);
+    impl Keys {
+        fn pressed(&mut self) -> bool {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            let down = |vk: usize| unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 };
+            let chord = [0x11, 0x12, 0x5B, 0x5C].iter().any(|&vk| down(vk));
+            let mut hit = false;
+            for vk in 0x08..0xFF {
+                if matches!(vk, 0x09 | 0x10..=0x12 | 0x14 | 0x1B | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5) { continue }
+                let now = down(vk);
+                if now && !self.0[vk] && !chord { hit = true }
+                self.0[vk] = now;
+            }
+            hit
+        }
+    }
 
     fn run(control: Receiver<bool>, report: impl Fn(Report)) {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -220,18 +241,22 @@ mod capture {
             // Wait for a benchmark to start.
             match control.recv() { Ok(true) => {}, Ok(false) => continue, Err(_) => return }
             let Some(stream) = spotify_pid().and_then(|pid| open(pid).ok()) else {
-                report(Report { frames: vec![], ago_ms: -1.0 });
+                report(Report { frames: vec![], ago_ms: -1.0, taps_ago_ms: vec![] });
                 continue;
             };
             let mut meter = Meter::new();
             let (mut frames, mut mono) = (vec![], vec![]);
             let mut last_qpc_end = 0u64;
             let mut sent = Instant::now();
+            let mut keys = Keys([false; 256]);
+            keys.pressed();
+            let mut taps: Vec<u64> = vec![];
             loop {
-                match control.recv_timeout(Duration::from_millis(10)) {
+                match control.recv_timeout(Duration::from_millis(5)) {
                     Ok(false) | Err(RecvTimeoutError::Disconnected) => break,
                     _ => {}
                 }
+                if keys.pressed() { taps.push(qpc_100ns()) }
                 let ok = unsafe { loop {
                     match stream.capture.GetNextPacketSize() { Ok(0) => break true, Ok(_) => {}, Err(_) => break false }
                     let (mut data, mut n, mut flags, mut qpc) = (std::ptr::null_mut(), 0u32, 0u32, 0u64);
@@ -247,11 +272,13 @@ mod capture {
                     meter.feed(&mono, &mut frames);
                     last_qpc_end = qpc + n as u64 * 10_000_000 / RATE as u64;
                 } };
-                if !ok { report(Report { frames: std::mem::take(&mut frames), ago_ms: -1.0 }); break; }
+                if !ok { report(Report { frames: std::mem::take(&mut frames), ago_ms: -1.0, taps_ago_ms: vec![] }); break; }
                 if sent.elapsed() >= Duration::from_millis(250) && !frames.is_empty() {
                     sent = Instant::now();
-                    let ago = (qpc_100ns().saturating_sub(last_qpc_end)) as f64 / 1e4;
-                    report(Report { frames: std::mem::take(&mut frames), ago_ms: ago });
+                    let now = qpc_100ns();
+                    let ago = (now.saturating_sub(last_qpc_end)) as f64 / 1e4;
+                    let taps_ago_ms = taps.drain(..).map(|t| now.saturating_sub(t) as f64 / 1e4).collect();
+                    report(Report { frames: std::mem::take(&mut frames), ago_ms: ago, taps_ago_ms });
                 }
             }
         }

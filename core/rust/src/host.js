@@ -418,7 +418,7 @@
     if (!appearance.hidden) settings.click()
     benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
     send('bench:on')
-    benchLabel('Recording · tap any key as each word starts · press here to stop')
+    benchLabel('Recording · tap any key as each word starts (works in any app) · press here to stop')
     benchButton.setAttribute('aria-pressed', 'true')
     notify('Recording: tap any key (or click the lyrics) as each word starts')
   }
@@ -457,15 +457,13 @@
     benchButton.title = path || status
     notify(status + ' · ' + reason)
   }
-  window.benchFrames = ({frames, ago}) => {
+  window.benchFrames = ({frames, ago, taps = []}) => {
     if (!bench) return
     if (ago < 0) return stopBench('capture-error')
     bench.batches++
     if (!anchor?.playing) return
-    if (!bench.frames.length && frames.length) {
-      benchLabel('Recording · press to stop and save')
-      notify('Receiving audio · benchmark recording')
-    }
+    // Key taps are read by core in any app, so they count even when Waves isn't focused.
+    for (const tapAgo of taps) mark(songNow() - Math.max(0, tapAgo))
     const end = songNow() - Math.max(0, ago)
     frames.forEach((frame, i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), ...frame]))
   }
@@ -487,24 +485,26 @@
     }
   })
   benchButton.onclick = () => bench ? stopBench() : startBench()
-  // Tap along: while a benchmark records, tap any key (or click the lyrics) the
-  // moment each word starts in your ears. The taps are the reference the
-  // highlight is measured against. Times use the event's own timestamp.
-  function tap(e) {
-    if (!bench || panel.hidden) return false
-    const t = Math.round(songNow() - Math.max(0, performance.now() - e.timeStamp))
+  // Tap along: while a benchmark records, tap any key (in any app; core reads the
+  // keys) or click the lyrics the moment each word starts in your ears. The taps
+  // are the reference the highlight is measured against.
+  function mark(songMs) {
+    if (!bench) return
     const row = lyrics.querySelector('p[aria-current]')
-    bench.taps.push([t, row ? [...lyrics.children].indexOf(row) : -1])
+    bench.taps.push([Math.round(songMs), row ? [...lyrics.children].indexOf(row) : -1])
     lyrics.classList.remove('tapped')
     void lyrics.offsetWidth
     lyrics.classList.add('tapped')
-    return true
   }
+  // Keys pressed while Waves has focus are swallowed so they don't also act on the
+  // player; core already counted them.
   document.addEventListener('keydown', e => {
-    if (!bench || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.key === 'Tab' || e.key === 'Escape') return
-    if (tap(e)) { e.preventDefault(); e.stopImmediatePropagation() }
+    if (!bench || e.ctrlKey || e.altKey || e.metaKey || e.key === 'Tab' || e.key === 'Escape') return
+    e.preventDefault(); e.stopImmediatePropagation()
   }, true)
-  lyrics.addEventListener('pointerdown', e => { if (e.button === 0) tap(e) })
+  lyrics.addEventListener('pointerdown', e => {
+    if (e.button === 0 && bench && !panel.hidden) mark(songNow() - Math.max(0, performance.now() - e.timeStamp))
+  })
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.

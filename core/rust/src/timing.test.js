@@ -95,7 +95,7 @@ function recorder() {
     track:(changes={})=>deliver('track_updated',{...ctx.current,trackId:'b',durationMs:140000,...changes}),
     tick:positionMs=>deliver('timeline_tick',{trackId:ctx.current.trackId,playing:true,positionMs}),
     batch:()=>ctx.window.benchFrames({frames:[[-40,-50,2,[]]],ago:0}),
-    tap:()=>ctx.keydown({key:'j',timeStamp:0,preventDefault(){},stopImmediatePropagation(){}}),
+    tap:()=>ctx.window.benchFrames({frames:[],ago:0,taps:[30]}),
     stop:()=>ctx.benchButton.onclick(), messages, notices,
     saves:()=>messages.filter(m=>m.startsWith('bench:save:')).map(m=>JSON.parse(m.slice(11)))
   }
