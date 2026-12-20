@@ -101,89 +101,6 @@ const tideCues = [
   [0,370,1630,2170,4310], [0,1870,3940]
 ]
 const demo = location.hash === '#karaoke' || document.documentElement.hasAttribute('data-karaoke-demo')
-const lyricPane = document.querySelector('#lyrics')
-const progress = document.querySelector('#player > input')
-const styleBar = document.createElement('div')
-styleBar.id = 'lyric-style'
-styleBar.innerHTML = '<div role="group" aria-label="Lyrics style"><button aria-pressed="true">Classic</button>' +
-  '<button aria-pressed="false">Karaoke</button></div><small></small>'
-lyricPane.before(styleBar)
-const [classic, karaoke] = styleBar.querySelectorAll('button')
-const timingLabel = styleBar.querySelector('small')
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
-let activeRow, cues, frame, demoLines = []
-
-function estimateCues(words, duration) {
-  // Leave room for a breath. A long instrumental break shouldn't stretch a word.
-  const weights = words.map(word => Math.sqrt(word.length))
-  const total = weights.reduce((a,b) => a+b, 0)
-  const end = Math.min(duration * .85, total * 520)
-  let elapsed = 0
-  return [0, ...weights.map(weight => Math.round(end * (elapsed += weight) / total))]
-}
-
-function clearWords() {
-  if (activeRow) activeRow.textContent = activeRow.textContent
-  activeRow = null
-  cancelAnimationFrame(frame)
-}
-
-function paintWords(time) {
-  const smooth = !reducedMotion.matches && document.querySelector('#smooth').checked
-  for (let i = 0; i < activeRow.children.length; i++) {
-    const fraction = (time - cues[i]) / Math.max(1, cues[i+1] - cues[i])
-    const fill = smooth ? Math.max(0, Math.min(1, fraction)) : Number(fraction >= 0)
-    const word = activeRow.children[i]
-    const value = (fill * 100).toFixed(1) + '%'
-    if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
-  }
-}
-
-function syncWords() {
-  cancelAnimationFrame(frame)
-  const enabled = karaoke.getAttribute('aria-pressed') === 'true'
-  const row = enabled && !lyricPane.hidden && lyricPane.querySelector('p[aria-current]')
-  if (activeRow !== row) {
-    clearWords()
-    if (!row) return
-    const i = Array.prototype.indexOf.call(lyricPane.children, row)
-    const line = demoLines[i]
-    if (!line || line.text !== row.textContent) return
-    const words = line.text.split(' ')
-    const duration = (demoLines[i+1]?.startMs ?? tracks[index].durationMs) - line.startMs
-    const offsets = index === 0 ? tideCues[i % tideCues.length] : estimateCues(words, duration)
-    if (offsets.length !== words.length + 1 || duration <= 0) return
-    cues = offsets.map(t => line.startMs + Math.min(t, duration))
-    activeRow = row
-    row.replaceChildren()
-    words.forEach((word, n) => {
-      const span = document.createElement('span')
-      span.textContent = word
-      if (n) row.append(' ')
-      row.append(span)
-    })
-  }
-  if (!activeRow) return
-  const position = progress.valueAsNumber
-  paintWords(position)
-  if (!playing || position !== ms || position >= cues.at(-1) || reducedMotion.matches ||
-      !document.querySelector('#smooth').checked) return
-  const start = performance.now()
-  function animate(now) {
-    paintWords(position + Math.max(0, now - start))
-    frame = requestAnimationFrame(animate)
-  }
-  frame = requestAnimationFrame(animate)
-}
-
-function selectStyle(enabled) {
-  classic.setAttribute('aria-pressed',String(!enabled))
-  karaoke.setAttribute('aria-pressed',String(enabled))
-  timingLabel.textContent = enabled ? (index === 0 ? 'Sample cues' : 'Estimated timing') : 'Line timing'
-  syncWords()
-}
-classic.onclick = () => selectStyle(false)
-karaoke.onclick = () => selectStyle(true)
 let index = 0, ms = 12500, playing = false, shuffle = false, repeat = 0
 let last = performance.now()
 const historyStack = []
@@ -194,12 +111,9 @@ const receive = makePlayer(({type,payload}) => {
   if (type === 'player_seek') ms = payload.positionMs
   last = performance.now()
   tick()
-}, drawScene)
-progress.addEventListener('input', syncWords)
-document.querySelector('#expand').addEventListener('click', syncWords)
+}, drawScene, i => index === 0 ? tideCues[i % tideCues.length] : null)
 function tick() {
   receive({type:'timeline_tick',payload:{trackId:tracks[index].trackId,positionMs:ms,playing}})
-  syncWords()
 }
 function loadTrack() {
   const track = tracks[index], verse = verses[index] ?? []
@@ -213,10 +127,7 @@ function loadTrack() {
   receive({type:'track_updated',payload:track})
   const lines = verse.length ? Array.from({length:Math.ceil((track.durationMs-12000)/5000)},
     (_,i) => ({startMs:12000+i*5000,text:verse[i%verse.length]})) : []
-  demoLines = lines
-  styleBar.hidden = !lines.length
   receive({type:'lyrics_updated',payload:{trackId:track.trackId,lines}})
-  selectStyle(karaoke.getAttribute('aria-pressed') === 'true')
   tick()
 }
 function move(direction) {
@@ -439,7 +350,7 @@ for (const button of categories.querySelectorAll('button:not(#search-toggle)')) 
 loadTrack()
 if (demo) {
   document.querySelector('#expand').click()
-  karaoke.click()
+  document.querySelector('#lyric-style button:last-child').click()
   document.querySelector('#play').click()
 }
 setInterval(() => {

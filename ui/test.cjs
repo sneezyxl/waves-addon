@@ -217,16 +217,54 @@ function browserTest() {
     document.title='PASS'
   } catch (e) { document.title='FAIL '+e.message }
 }
+// Windows replaces preview.js and reuses the same rows when Spotify revises times.
+function hostTest() {
+  const get = s => document.querySelector(s)
+  function check(ok,message) { if (!ok) throw Error(message) }
+  try {
+    const sample = document.createElement('canvas')
+    sample.id = 'scenery'
+    document.body.append(sample)
+    const receive = makePlayer(() => {}, () => [30,40,50])
+    const send = (type, data) => receive({type,payload:{trackId:'t1',...data}})
+    const tick = positionMs => send('timeline_tick',{positionMs,playing:false})
+    send('track_updated',{title:'Tides',artist:'North Pier',album:'Shore',durationMs:210000,artworkUrl:null})
+    get('#expand').click()
+    const lines = [{startMs:12000,text:'The tide  rolls in'},{startMs:210000,text:'Again'}]
+    send('lyrics_updated',{lines})
+    tick(12500)
+    const row = get('#lyrics p')
+    check(get('#lyric-style').offsetHeight && get('#lyric-style small').textContent==='Estimated timing','Windows toggle')
+    check(row.children.length===4 && row.textContent===lines[0].text,'live words preserve whitespace')
+    const fill = i => parseFloat(row.children[i].style.getPropertyValue('--fill'))
+    check(fill(3)===0,'future word')
+    lines[1].startMs = 12550
+    tick(12500)
+    check(fill(3)===100,'revised timing without replacing rows')
+    tick(12600)
+    check(!row.children.length && get('#lyrics p[aria-current]').textContent==='Again','next line')
+    tick(12000)
+    check(fill(3)===0,'rewound')
+    get('#lyric-style button').click()
+    check(!row.children.length && row.textContent===lines[0].text,'classic mode')
+    document.documentElement.dataset.layout = 'banner'
+    check(!get('#lyric-style').offsetHeight,'hidden on banner')
+    document.title='PASS'
+  } catch (e) { document.title='FAIL '+e.message }
+}
 const dir = fs.mkdtempSync(path.join(__dirname,'check-'))
 try {
   const html = fs.readFileSync(path.join(__dirname,'index.html'),'utf8')
   const file = path.join(dir,'test.html')
-  fs.writeFileSync(file,html.replace('<html lang="en">','<html lang="en"><base href="../">')
-    .replace('</html>','<script>window.onload='+browserTest.toString()+'</script></html>'))
-  const output = execFileSync(process.env.EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-    ['--headless','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--dump-dom',pathToFileURL(file).href],
-    {encoding:'utf8',timeout:20000,stdio:['ignore','pipe','ignore']})
-  assert.equal(output.match(/<title>(.*?)<\/title>/)?.[1],'PASS')
+  for (const test of [browserTest, hostTest]) {
+    const page = test === hostTest ? html.replace('<script src="preview.js"></script>','') : html
+    fs.writeFileSync(file,page.replace('<html lang="en">','<html lang="en"><base href="../">')
+      .replace('</html>','<script>window.onload='+test.toString()+'</script></html>'))
+    const output = execFileSync(process.env.EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+      ['--headless','--no-first-run','--user-data-dir='+path.join(dir,test.name),'--dump-dom',pathToFileURL(file).href],
+      {encoding:'utf8',timeout:20000,stdio:['ignore','pipe','ignore']})
+    assert.equal(output.match(/<title>(.*?)<\/title>/)?.[1],'PASS')
+  }
   console.log('Player checks passed')
 } finally {
   fs.rmSync(dir,{recursive:true,force:true,maxRetries:5})

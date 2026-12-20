@@ -9,7 +9,18 @@ function clock(ms) {
   return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2,'0')
 }
 
-function makePlayer(send, drawScene = null) {
+function estimateCues(words, duration) {
+  // Leave room for a breath. A long instrumental break shouldn't stretch a word.
+  const weights = words.map(word => Math.sqrt(word.length))
+  const total = weights.reduce((a,b) => a+b, 0)
+  // Spotify can use the track end for every upcoming line until it observes
+  // the next highlight. Limit those open-ended estimates to a few words/sec.
+  const end = Math.min(duration * .85, total * 520, 900 + words.length * 330)
+  let elapsed = 0
+  return [0, ...weights.map(weight => Math.round(end * (elapsed += weight) / total))]
+}
+
+function makePlayer(send, drawScene = null, sampleCues = null) {
   const get = selector => document.querySelector(selector)
   const panel = get('main'), cover = get('img'), lyrics = get('#lyrics')
   const seek = get('input'), play = get('#play'), expand = get('#expand')
@@ -137,17 +148,101 @@ function makePlayer(send, drawScene = null) {
     cover.src = url
   }
 
+  const styleBar = get('#lyric-style')
+  const [classic, karaoke] = styleBar.querySelectorAll('button')
+  const label = styleBar.querySelector('small')
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+  let wordMode = !sampleCues, playing = false, activeRow, cues, frame, lineStart, lineEnd
+  if (!sampleCues) {
+    try { wordMode = localStorage.getItem('waves.lyrics.style') !== 'classic' } catch {}
+  }
+
+  function selectStyle(enabled, remember = true) {
+    wordMode = enabled
+    classic.setAttribute('aria-pressed', String(!enabled))
+    karaoke.setAttribute('aria-pressed', String(enabled))
+    if (remember && !sampleCues) {
+      try { localStorage.setItem('waves.lyrics.style', enabled ? 'karaoke' : 'classic') } catch {}
+    }
+    syncWords(seek.valueAsNumber)
+  }
+  classic.onclick = () => selectStyle(false)
+  karaoke.onclick = () => selectStyle(true)
+  selectStyle(wordMode, false)
+
+  function clearWords() {
+    if (activeRow) activeRow.textContent = activeRow.textContent
+    activeRow = null
+  }
+
+  function paintWords(time, continuous) {
+    for (let i = 0; i < activeRow.children.length; i++) {
+      const fraction = (time - cues[i]) / Math.max(1, cues[i+1] - cues[i])
+      const fill = continuous ? Math.max(0, Math.min(1, fraction)) : Number(fraction >= 0)
+      const word = activeRow.children[i]
+      const value = (fill * 100).toFixed(1) + '%'
+      if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
+    }
+  }
+
+  function syncWords(ms) {
+    cancelAnimationFrame(frame)
+    const line = lines[current]
+    const row = lyrics.children[current]
+    const sample = sampleCues?.(Math.max(0, current))
+    const description = !wordMode ? 'Line timing' : sample ? 'Sample cues' : 'Estimated timing'
+    if (label.textContent !== description) label.textContent = description
+    if (!wordMode || lyrics.hidden || !line || !row?.matches('p') ||
+        panel.hidden || ['banner','art'].includes(document.documentElement.dataset.layout)) {
+      clearWords()
+      return
+    }
+    // The Windows host can correct timestamps in place without replacing the rows.
+    const end = lines[current+1]?.startMs ?? Number(seek.max)
+    if (activeRow !== row || lineStart !== line.startMs || lineEnd !== end) {
+      clearWords()
+      lineStart = line.startMs
+      lineEnd = end
+      const chunks = line.text.split(/(\s+)/)
+      const words = chunks.filter(part => part && !/^\s+$/.test(part))
+      if (!words.length || end <= lineStart || row.textContent !== line.text) return
+      const offsets = sample ?? estimateCues(words, end - lineStart)
+      if (offsets.length !== words.length + 1) return
+      cues = offsets.map(t => Math.min(lineStart + t, end))
+      activeRow = row
+      row.replaceChildren(...chunks.map(part => {
+        if (!part || /^\s+$/.test(part)) return part
+        const span = document.createElement('span')
+        span.textContent = part
+        return span
+      }))
+    }
+    const continuous = smooth.checked && !reducedMotion.matches
+    paintWords(ms, continuous)
+    if (!playing || dragging || !continuous || ms >= cues.at(-1)) return
+    // Interpolate only between playback ticks. A stalled host must stop the fill.
+    const start = performance.now()
+    function animate(now) {
+      const elapsed = Math.max(0, now - start)
+      if (elapsed > 150 || !activeRow.isConnected) return
+      paintWords(ms + elapsed, true)
+      if (ms + elapsed < cues.at(-1)) frame = requestAnimationFrame(animate)
+    }
+    frame = requestAnimationFrame(animate)
+  }
+
   function position(ms, force = false) {
     seek.value = ms
     seek.style.setProperty('--progress', (100 * ms / (+seek.max || 1)) + '%')
     get('footer span').textContent = clock(ms)
     seek.setAttribute('aria-valuetext', clock(ms) + ' of ' + clock(+seek.max))
     const index = lines.findLastIndex(line => line.startMs <= ms)
-    if (index === current && !force) return
+    if (index === current && !force) return syncWords(ms)
     lyrics.children[current]?.removeAttribute('aria-current')
     current = index
     const row = lyrics.children[index]
     if (row) row.setAttribute('aria-current','true')
+    syncWords(ms)
     if (!lyrics.hidden) lyrics.scrollTo({
       top: row ? lyrics.scrollTop + row.getBoundingClientRect().top -
         lyrics.getBoundingClientRect().top + (row.offsetHeight - lyrics.clientHeight)/2 : 0,
@@ -157,6 +252,7 @@ function makePlayer(send, drawScene = null) {
 
   function setLines(value) {
     lines = value
+    styleBar.hidden = !lines.length
     lyrics.replaceChildren(...lines.map(line => {
       const row = document.createElement('p')
       row.textContent = line.text
@@ -186,6 +282,7 @@ function makePlayer(send, drawScene = null) {
     } else if (p.trackId === trackId) {
       if (type === 'lyrics_updated') setLines(p.lines)
       if (type === 'timeline_tick') {
+        playing = p.playing
         if (!dragging) position(p.positionMs)
         play.ariaLabel = play.title = p.playing ? 'Pause' : 'Play'
         play.querySelector('path').setAttribute('d', p.playing ?
