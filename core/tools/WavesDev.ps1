@@ -5,7 +5,7 @@ $root = Join-Path $env:LOCALAPPDATA WavesDev
 $repo = 'sneezyxl/waves-addon'
 
 function Invoke-WavesApi($Endpoint, $Destination) {
-    $info = [Diagnostics.ProcessStartInfo]::new((Get-Command gh.exe -CommandType Application).Source)
+    $info = [Diagnostics.ProcessStartInfo]::new((Get-Command gh.exe -CommandType Application | Select-Object -First 1).Source)
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.Environment['GH_PROMPT_DISABLED'] = '1'
