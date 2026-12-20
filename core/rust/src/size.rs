@@ -4,6 +4,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+use crate::dock::{Anchor, Rect};
 use tao::{
     dpi::{LogicalSize, PhysicalSize, PhysicalUnit, PixelUnit},
     window::{ResizeDirection, Window, WindowSizeConstraints},
@@ -125,21 +126,39 @@ impl Layout {
         self.zoom = zoom;
     }
 
-    pub fn settle(&self, window: &Window, anchor: Option<crate::dock::Anchor>) {
-        let Some(work) = anchor.and_then(|a| crate::native::work_area_at(a.monitor))
-            .or_else(|| crate::native::work_area(window).map(|pair| pair.0)) else { return };
-        if work.width() <= 0 || work.height() <= 0 { return; }
-        let scale = window.scale_factor();
-        let tall = scale * self.zoom;
-        let w = work.width().max(1) as f64;
-        let h = work.height().max(1) as f64;
-        let bottom = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
-        let mut target = self.target(scale, (w as u32, h as u32));
+    /// The work area Waves belongs to and that monitor's scale. With an anchor, that is the
+    /// anchor's monitor, read at its own DPI, so a glide onto a 150% screen is sized for it
+    /// before Windows has moved the window there.
+    pub fn screen(window: &Window, anchor: Option<Anchor>) -> Option<(Rect, f64)> {
+        let (work, scale) = match anchor {
+            Some(a) => (
+                crate::native::work_area_at(a.monitor)?,
+                crate::native::scale_at(a.monitor).unwrap_or_else(|| window.scale_factor()),
+            ),
+            None => (crate::native::work_area(window)?.0, window.scale_factor()),
+        };
+        (work.width() > 0 && work.height() > 0).then_some((work, scale))
+    }
+
+    /// Where the window belongs: the preferred size, cut to the work area, at its anchor.
+    pub fn frame(&self, scale: f64, work: Rect, anchor: Option<Anchor>, now: Rect) -> Rect {
+        let mut target = self.target(scale, (work.width() as u32, work.height() as u32));
         if let Some((from, start)) = self.spring {
             let t = start.elapsed().as_secs_f64() / crate::dock::GLIDE.as_secs_f64();
             let (_, current) = crate::dock::glide((0, from), (0, target.height as i32), t);
-            target.height = current.clamp(1, work.height()) as u32;
-        } else {
+            target.height = current.max(1) as u32;
+        }
+        crate::dock::fit((target.width as i32, target.height as i32), work, anchor, now)
+    }
+
+    pub fn settle(&self, window: &Window, anchor: Option<Anchor>) {
+        let Some((work, scale)) = Self::screen(window, anchor) else { return };
+        let tall = scale * self.zoom;
+        let w = work.width() as f64;
+        let h = work.height() as f64;
+        if self.spring.is_none() {
+            // Windows' own sizing loop can never drag Waves past the work area either.
+            let bottom = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
             window.set_inner_size_constraints(WindowSizeConstraints::new(
                 px((MIN_WIDTH * tall).min(w)),
                 px((bottom * tall).ceil().clamp(1., h)),
@@ -148,17 +167,12 @@ impl Layout {
             ));
         }
         if self.sizing { return; }
-        if let Some(now) = crate::native::window_rect(window) {
-            let (width, height) = (target.width as i32, target.height as i32);
-            // Move and resize together. The fixed edge never jumps between
-            // WebView measurements, even when the panel grows up or left.
-            let (x, y) = anchor.map_or_else(|| (
-                now.left.clamp(work.left, work.right - width),
-                now.top.clamp(work.top, work.bottom - height),
-            ), |a| a.place(width, height, work));
-            if (now.left, now.top, now.width(), now.height()) != (x, y, width, height) {
-                crate::native::place_sized(window, x, y, width, height);
-            }
+        let Some(now) = crate::native::window_rect(window) else { return };
+        // Move and resize together. The fixed edge never jumps between
+        // WebView measurements, even when the panel grows up or left.
+        let to = self.frame(scale, work, anchor, now);
+        if to != now {
+            crate::native::place_sized(window, to.left, to.top, to.width(), to.height());
         }
     }
 
@@ -213,6 +227,26 @@ fn screen_limits_do_not_replace_preferences() {
     layout.fit(228, false, 1.);
     layout.fit(424, true, 1.);
     assert_eq!(layout.target(1.25, (2560,1440)).height, 455);
+}
+
+#[test]
+fn frames_fit_the_destination_monitor() {
+    use crate::dock::Axis;
+    // A 1,440 CSS px banner at 150% on a 1080p screen with the taskbar at the bottom.
+    let mut layout = Layout::new(Chosen { width: 1440., extra: 0. }, false);
+    layout.fit(64, false, 1.);
+    let work = Rect { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let top = Anchor { monitor: (0, 0), h: Axis::Center, v: Axis::Start };
+    let far = Rect { left: 3000, top: 900, right: 3200, bottom: 1000 };
+    assert_eq!(layout.frame(1.5, work, Some(top), far), Rect { left: 0, top: 0, right: 1920, bottom: 96 });
+    // The same preference on a 4K screen at 150% has room, so it keeps its full width.
+    let wide = Rect { left: 1920, top: 0, right: 4480, bottom: 1400 };
+    let r = layout.frame(1.5, wide, Some(Anchor { monitor: (1920, 0), ..top }), far);
+    assert_eq!((r.width(), r.left), (2160, 1920 + 200));
+    // Floating on a 1366x728 laptop: pulled fully inside.
+    let laptop = Rect { left: 0, top: 0, right: 1366, bottom: 728 };
+    let r = layout.frame(1.25, laptop, None, far);
+    assert!(r.left >= 0 && r.right <= 1366 && r.top >= 0 && r.bottom <= 728);
 }
 
 #[test]

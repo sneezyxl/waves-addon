@@ -95,6 +95,20 @@ impl Anchor {
     }
 }
 
+/// Where a window that wants `size` (physical px) goes in `work`. The size is cut to the work
+/// area first, so no part of Waves is ever off screen or under the taskbar. With an anchor it
+/// keeps its docked sides; floating, it is nudged inside from where it is `now`.
+pub fn fit(size: (i32, i32), work: Rect, anchor: Option<Anchor>, now: Rect) -> Rect {
+    let w = size.0.min(work.width()).max(1);
+    let h = size.1.min(work.height()).max(1);
+    let inside = |at: i32, lo: i32, hi: i32, len: i32| at.min(hi - len).max(lo);
+    let (x, y) = match anchor {
+        Some(a) => a.place(w, h, work),
+        None => (inside(now.left, work.left, work.right, w), inside(now.top, work.top, work.bottom, h)),
+    };
+    Rect { left: x, top: y, right: x + w, bottom: y + h }
+}
+
 /// Pull a window being dragged flush to the work area's edges, corners and edge middles once
 /// it comes within `reach` pixels of them.
 pub fn snap(window: Rect, work: Rect, reach: i32) -> Rect {
@@ -201,6 +215,14 @@ pub fn glide(from: (i32, i32), to: (i32, i32), t: f64) -> (i32, i32) {
     let e = spring(t * 7.) / spring(7.);
     let mix = |a: i32, b: i32| a + ((b - a) as f64 * e).round() as i32;
     (mix(from.0, to.0), mix(from.1, to.1))
+}
+
+/// The same glide for a whole rectangle, so Waves can change size on the way to its slot
+/// (for example onto a smaller or differently scaled monitor) instead of jumping at the end.
+pub fn glide_rect(from: Rect, to: Rect, t: f64) -> Rect {
+    let (left, top) = glide((from.left, from.top), (to.left, to.top), t);
+    let (right, bottom) = glide((from.right, from.bottom), (to.right, to.bottom), t);
+    Rect { left, top, right, bottom }
 }
 
 // The page animates its outline for 180 ms. See host.css.
@@ -388,6 +410,40 @@ mod tests {
         assert_eq!(a.place(390,228,work), (-390,672));
         assert_eq!(a.place(620,600,work), (-620,300));
         assert_eq!(a.place(1600,860,work), (-1600,40));
+    }
+
+    #[test]
+    fn fit_never_leaves_the_work_area() {
+        // 1,440 CSS px at 150% wants 2,160 physical px; a 1080p work area has 1,920.
+        let work = Rect { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let corner = Anchor { monitor: (0, 0), h: Axis::End, v: Axis::End };
+        assert_eq!(fit((2160, 342), work, Some(corner), work), Rect { left: 0, top: 690, right: 1920, bottom: 1032 });
+        // Floating and partly off the right edge: pulled back in, size kept when it fits.
+        let now = Rect { left: 1800, top: -50, right: 2190, bottom: 178 };
+        assert_eq!(fit((390, 228), work, None, now), Rect { left: 1530, top: 0, right: 1920, bottom: 228 });
+        // Too big both ways while floating: it fills the work area exactly.
+        assert_eq!(fit((4000, 4000), work, None, now), work);
+        // A secondary monitor left of the main one, with negative coordinates.
+        let left = Rect { left: -1280, top: 0, right: 0, bottom: 984 };
+        let top = Anchor { monitor: (-1280, 0), h: Axis::Center, v: Axis::Start };
+        assert_eq!(fit((2160, 96), left, Some(top), now), Rect { left: -1280, top: 0, right: 0, bottom: 96 });
+        // A degenerate work area never panics.
+        let empty = Rect { left: 10, top: 10, right: 10, bottom: 10 };
+        assert_eq!(fit((390, 228), empty, None, now).width(), 1);
+    }
+
+    #[test]
+    fn rect_glide_shrinks_on_the_way() {
+        let from = Rect { left: 2000, top: 600, right: 3440, bottom: 696 };
+        let to = Rect { left: 0, top: 0, right: 1280, bottom: 64 };
+        assert_eq!(glide_rect(from, to, 0.), from);
+        assert_eq!(glide_rect(from, to, 1.), to);
+        let mut width = from.width();
+        for step in 0..=20 {
+            let r = glide_rect(from, to, step as f64 / 20.);
+            assert!(r.width() <= width && r.width() >= to.width());
+            width = r.width();
+        }
     }
 
     #[test]
