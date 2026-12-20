@@ -507,6 +507,13 @@ pub fn has_webview(window: &Window) -> bool {
 }
 
 // True while the primary mouse button is held, as during the native edge-sizing loop.
+/// The mouse pointer is over Waves' window.
+pub fn cursor_over(window: &Window) -> bool {
+    let Some(r) = window_rect(window) else { return false };
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) != 0 && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom }
+}
+
 /// Alt is held: the person asked not to dock.
 pub fn alt_down() -> bool {
     unsafe { GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000 != 0 }

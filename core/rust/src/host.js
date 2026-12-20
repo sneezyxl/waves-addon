@@ -129,21 +129,64 @@
     measure()
     fitTitles()
   }
+  // Micro mode gestures. On the artwork tile, a quick press and drag still moves Waves. Holding
+  // still for HOLD first arms a gesture instead: html[data-gesture] shows a compass, and the
+  // direction of the move picks the action when the button comes up (up play/pause, right next,
+  // left previous, down like). Releasing without a direction cancels. Only the person's own tile
+  // (triple-click) takes gestures; idle mode opens the player on hover instead.
+  const HOLD = 350, SWIPE = 24
+  let hold, armed = false
+  const tileMode = () => artworkOnly && root.dataset.layout === 'art'
+  const direction = (dx, dy) => Math.hypot(dx, dy) < SWIPE ? '' :
+    Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy < 0 ? 'up' : 'down')
+  function disarm() {
+    clearTimeout(hold)
+    armed = false
+    delete root.dataset.gesture
+  }
+  const gestures = {
+    up: () => get('#play').click(),
+    right: () => get('#next').click(),
+    left: () => get('#prev').click(),
+    down: () => notify('Liking songs from Waves is coming soon'),
+  }
+  function act(way) {
+    gestures[way]?.()
+    root.dataset.acted = way
+    setTimeout(() => { if (root.dataset.acted === way) delete root.dataset.acted }, 420)
+  }
   for (const art of [cover, placeholder]) {
-    art.title = 'Drag to move · Double-click for controls or banner · Triple-click for artwork only'
+    art.title = 'Drag to move · Hold, then swipe up, left or right to play, go back or skip · Double-click for controls or banner · Triple-click for artwork only'
     art.addEventListener('pointerdown', e => {
       if (e.button !== 0) return
       clearTimeout(pendingDouble)
       press = [e.clientX, e.clientY]
       if (e.isTrusted) art.setPointerCapture(e.pointerId)
+      disarm()
+      if (tileMode()) hold = setTimeout(() => { armed = true; root.dataset.gesture = 'armed' }, HOLD)
     })
     art.addEventListener('pointermove', e => {
-      if (!press || !(e.buttons & 1) || Math.hypot(e.clientX - press[0], e.clientY - press[1]) < 5) return
+      if (!press || !(e.buttons & 1)) return
+      const dx = e.clientX - press[0], dy = e.clientY - press[1]
+      if (armed) {
+        root.dataset.gesture = direction(dx, dy) || 'armed'
+        return
+      }
+      if (Math.hypot(dx, dy) < 5) return
+      disarm()
       press = null
       art.releasePointerCapture(e.pointerId)
       send('drag')
     })
-    art.addEventListener('pointercancel', () => { press = null })
+    art.addEventListener('pointerup', e => {
+      if (!armed) { clearTimeout(hold); return }
+      const way = direction(e.clientX - press[0], e.clientY - press[1])
+      disarm()
+      // A gesture is not a click: keep double and triple click counting clean.
+      press = null
+      if (way) act(way)
+    })
+    art.addEventListener('pointercancel', () => { press = null; disarm() })
     art.addEventListener('click', e => {
       if (!press) return
       press = null
@@ -151,7 +194,29 @@
       if (e.detail === 2) pendingDouble = setTimeout(() => changeView(false), 350)
       if (e.detail === 3) changeView(true)
     })
+    // Scroll over the tile for Spotify's volume, 5% a notch.
+    art.addEventListener('wheel', e => {
+      if (!tileMode()) return
+      e.preventDefault()
+      const n = Math.max(0, Math.min(100, level.valueAsNumber + (e.deltaY < 0 ? 5 : -5)))
+      setLevel(n)
+      notify('Volume ' + n + '%')
+    }, {passive: false})
   }
+  // Keys on the tile: Space play/pause, Left/Right previous/next.
+  document.addEventListener('keydown', e => {
+    if (!tileMode() || e.ctrlKey || e.altKey || e.metaKey) return
+    const way = {' ': 'up', ArrowRight: 'right', ArrowLeft: 'left'}[e.key]
+    if (!way) return
+    e.preventDefault()
+    act(way)
+  })
+  // The compass the gesture shows: one icon per direction, the chosen one lit.
+  const compass = document.createElement('div')
+  compass.id = 'compass'
+  compass.setAttribute('aria-hidden', 'true')
+  compass.innerHTML = '<span data-way="up">⏯</span><span data-way="right">⏭</span><span data-way="left">⏮</span><span data-way="down">♡</span>'
+  get('header').append(compass)
   // The pane can be wanted even when Spotify supplies every line and
   // the person has never granted permission to contact LRCLIB.
   let current = null, requested = false, active = false, automatic = false
