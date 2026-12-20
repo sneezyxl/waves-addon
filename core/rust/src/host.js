@@ -250,7 +250,8 @@
   library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search" placeholder="What do you want to play?" maxlength="120" autocomplete="off" spellcheck="false">' +
     '<button type="button" id="openSearch" title="Open this search in Spotify">Open</button></div>' +
     '<div id="results" role="list" aria-live="polite"></div>' +
-    '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>'
+    '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button>' +
+    '<button type="button" id="shelfLook" hidden></button></div>'
   const query = get('#spotifySearch input'), results = get('#results')
   const groups = [['track','Songs'],['artist','Artists'],['album','Albums'],['playlist','Playlists']]
   let pending, shown = null
@@ -326,8 +327,25 @@
   const tabs = {browse:get('#browse'), liked:get('#liked'), lists:get('#lists')}
   const titles = {browse:'Browse', liked:'Liked Songs', lists:'Playlists'}
   let shelf = null
+  // List or grid, kept for the whole session (and across restarts where storage works).
+  const look = get('#shelfLook')
+  let grid = false
+  try { grid = localStorage.getItem('wavesShelfLook') === 'grid' } catch {}
+  function paintLook() {
+    results.dataset.look = grid ? 'grid' : 'list'
+    look.textContent = grid ? '☰' : '▦'
+    look.title = look.ariaLabel = grid ? 'Show as a list' : 'Show as a grid'
+  }
+  look.onclick = () => {
+    grid = !grid
+    try { localStorage.setItem('wavesShelfLook', grid ? 'grid' : 'list') } catch {}
+    paintLook()
+    if (shelf && nearEnd()) loadMore()
+  }
+  paintLook()
   function leaveShelf() {
     shelf = null
+    look.hidden = true
     delete results.dataset.shelf
     for (const tab of Object.values(tabs)) tab.setAttribute('aria-pressed','false')
   }
@@ -337,6 +355,7 @@
     for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',String(name === tab))
     shelf = {view, done:false, loading:true, count:0}
     results.dataset.shelf = view
+    look.hidden = false
     results.scrollTop = 0
     status('Loading ' + (view === 'genre' ? genre.name : titles[view]) + '…')
     send('shelf:' + (view === 'genre' ? 'genre:' + genre.id : view))
