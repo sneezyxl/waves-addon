@@ -194,10 +194,11 @@ pub fn radii(sides: Sides, glass: bool) -> [f64; 4] {
 /// How long Waves takes to slide into its slot after it is let go.
 pub const GLIDE: Duration = Duration::from_millis(150);
 
-/// Ease-out: fast at first, then settling softly into place.
+/// Critically damped spring step, normalized to land exactly at the deadline.
 pub fn glide(from: (i32, i32), to: (i32, i32), t: f64) -> (i32, i32) {
     let t = t.clamp(0., 1.);
-    let e = 1. - (1. - t).powi(3);
+    let spring = |x: f64| 1. - (1. + x) * (-x).exp();
+    let e = spring(t * 7.) / spring(7.);
     let mix = |a: i32, b: i32| a + ((b - a) as f64 * e).round() as i32;
     (mix(from.0, to.0), mix(from.1, to.1))
 }
@@ -381,6 +382,15 @@ mod tests {
     }
 
     #[test]
+    fn expansion_keeps_the_docked_edges_on_a_negative_monitor() {
+        let work = Rect { left:-1600, top:40, right:0, bottom:900 };
+        let a = Anchor { monitor:(-1600,0), h:Axis::End, v:Axis::End };
+        assert_eq!(a.place(390,228,work), (-390,672));
+        assert_eq!(a.place(620,600,work), (-620,300));
+        assert_eq!(a.place(1600,860,work), (-1600,40));
+    }
+
+    #[test]
     fn outline_hugs_the_dock() {
         let a = |h, v| Sides::of(&Anchor { monitor: (0, 0), h, v });
         assert_eq!(radii(a(Axis::End, Axis::End), false), [28., 0., 0., 0.]);
@@ -415,7 +425,12 @@ mod tests {
         assert!(d.set_preview(None));
         assert!(d.script().contains("'float',[8,8,8,8]"));
         assert_eq!(glide((30, 20), (0, 0), 0.), (30, 20));
-        assert_eq!(glide((30, 20), (0, 0), 0.5), (4, 2));
+        let mut previous = 0;
+        for step in 0..=100 {
+            let (x, y) = glide((0, 0), (1000, -1000), step as f64 / 100.);
+            assert!(x >= previous && x <= 1000 && y == -x);
+            previous = x;
+        }
         assert_eq!(glide((30, 20), (0, 0), 1.), (0, 0));
     }
 

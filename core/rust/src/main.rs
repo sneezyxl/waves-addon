@@ -60,7 +60,9 @@ struct Host {
     connected: bool,
     idle: Option<Instant>,
     track: Option<(String,String)>,
-    // Lyrics stay on across page rebuilds until the person turns them off.
+    // Panel preference is separate from permission to query LRCLIB.
+    show_lyrics: bool,
+    reduce_motion: bool,
     lyrics_on: bool,
     // Spotify Desktop's own lyrics, read while the lyrics pane is open.
     spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
@@ -147,13 +149,18 @@ impl Host {
         if self.dock.settle(dock::Anchor::of(now, work, monitor)) {
             self.reshape();
         }
-        self.place();
+        self.fit_screen();
     }
 
-    // Width in CSS px and whether lyrics are open: what each app's spot remembers besides place.
+    fn fit_screen(&self) {
+        if !self.dock.moving || self.layout.sizing {
+            self.layout.settle(&self.window, self.dock.anchor);
+        }
+    }
+
     fn look(&self) -> spots::Look {
-        let width = self.window.inner_size().to_logical::<f64>(self.window.scale_factor()).width;
-        spots::Look { width, lyrics: self.lyrics_on }
+        let chosen = self.layout.chosen;
+        spots::Look { width: chosen.width, extra: chosen.extra, lyrics: self.show_lyrics }
     }
 
     // The person docked, moved or resized Waves: that is now the spot for the app in front.
@@ -173,6 +180,7 @@ impl Host {
             self.spotify_status = "waiting";
         }
         self.lyric_status = None;
+        if self.dock.moving || self.layout.sizing || self.hidden { return; }
         let (Some(front), Some(anchor)) = (self.front.clone(), self.dock.anchor) else { return };
         if self.spots.played(&spots::key(&front), anchor, self.look()) {
             let name = front.trim_end_matches(".exe");
@@ -185,16 +193,14 @@ impl Host {
         self.front = app;
         let Some(spot) = self.front.as_deref().and_then(|a| self.spots.get(&spots::key(a))).copied() else { return };
         if !spot.confident() || self.dock.moving || !self.ready || self.hidden { return; }
-        // Size and lyrics first, so the glide lands with the right shape.
-        let look = self.look();
-        if (look.width - spot.look.width).abs() >= 1. {
-            let scale = self.window.scale_factor();
-            let width = (spot.look.width.clamp(size::MIN_WIDTH, size::MAX_WIDTH) * scale).round() as u32;
-            self.window.set_inner_size(tao::dpi::PhysicalSize::new(width, self.window.inner_size().height));
+        // Apply the app's preferred size, even if the last monitor clipped it.
+        self.layout.chosen.width = spot.look.width.clamp(size::MIN_WIDTH, size::MAX_WIDTH);
+        self.layout.chosen.extra = spot.look.extra;
+        if self.show_lyrics != spot.look.lyrics {
+            self.show_lyrics = spot.look.lyrics;
+            self.script(&format!("window.setLyrics?.({})", self.show_lyrics));
         }
-        if look.lyrics != spot.look.lyrics {
-            self.script(&format!("window.setLyrics?.({})", spot.look.lyrics));
-        }
+        self.fit_screen();
         if self.dock.anchor == Some(spot.anchor) { return; }
         let (Some(work), Some(now)) = (native::work_area_at(spot.anchor.monitor), native::window_rect(&self.window)) else { return };
         let to = spot.anchor.place(now.width(), now.height(), work);
@@ -321,6 +327,8 @@ fn main() {
         connected: false,
         idle: None,
         track: None,
+        show_lyrics: false,
+        reduce_motion: false,
         lyrics_on: false,
         spotify_tx: None,
         spotify_wanted: false,
@@ -337,7 +345,7 @@ fn main() {
         song: String::new(),
     };
     if !smoke { native::watch_front(app.proxy.clone()); }
-    app.place();
+    app.fit_screen();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
@@ -383,6 +391,12 @@ fn main() {
                             app.script("notify('Volume busy. Try again.')");
                         }
                     }
+                }
+                "motion:reduce" => app.reduce_motion = true,
+                "motion:normal" => app.reduce_motion = false,
+                "pane:on" | "pane:off" => {
+                    app.show_lyrics = msg == "pane:on";
+                    if !app.dock.moving && !app.layout.sizing { app.moved(); }
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
@@ -432,7 +446,7 @@ fn main() {
                 "drag" => { let _ = app.window.drag_window(); }
                 "resize-end" => {
                     app.layout.sizing = false;
-                    app.layout.settle(&app.window);
+                    app.fit_screen();
                 }
                 s if s.starts_with("resize:") => {
                     if let Some(edge) = size::edge(&s[7..]) {
@@ -445,14 +459,17 @@ fn main() {
                     if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
                         let grow = parts.next() == Some("1");
                         let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
-                        app.layout.fit(&app.window, height, grow, zoom);
+                        app.layout.fit(height, grow, zoom);
+                        app.fit_screen();
                     }
                 }
                 "ready" if !app.ready => {
                     app.ready = true;
                     app.script(&app.dock.script());
                     app.window.set_visible(true);
-                    if app.lyrics_on { app.script("window.resumeLyrics?.()"); }
+                    if app.show_lyrics {
+                        app.script(&format!("window.resumeLyrics?.({})", app.lyrics_on));
+                    }
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
                     } else {
@@ -539,7 +556,11 @@ fn main() {
                         else { "notify('Click-through off')" });
                 }
             }
-            Event::UserEvent(Action::Dock(native::Placement::Moving)) => app.dock.moving = true,
+            Event::UserEvent(Action::Dock(native::Placement::Moving)) => {
+                app.glide = None;
+                app.auto = None;
+                app.dock.moving = true;
+            }
             Event::UserEvent(Action::Dock(native::Placement::Preview(bits))) if app.dock.moving => {
                 let sides = (bits != 0).then(|| dock::Sides::from_bits(bits));
                 if app.dock.set_preview(sides) { app.reshape(); }
@@ -562,7 +583,7 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.place(),
+            Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.fit_screen(),
             Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
@@ -595,7 +616,7 @@ fn main() {
         if app.dock.morph_due() { native::shape(&app.window, app.dock.region); }
         let mut frame = None;
         if let Some((from, to, start)) = app.glide {
-            let t = start.elapsed().as_secs_f64() / dock::GLIDE.as_secs_f64();
+            let t = if app.reduce_motion { 1. } else { start.elapsed().as_secs_f64() / dock::GLIDE.as_secs_f64() };
             let (x, y) = dock::glide(from, to, t);
             native::move_to(&app.window, x, y);
             if t >= 1. {
@@ -605,7 +626,7 @@ fn main() {
                 if let Some(anchor) = app.auto.take() {
                     // Keep the app's anchor exactly, so its song count carries on.
                     if app.dock.settle(anchor) { app.reshape(); }
-                    app.place();
+                    app.fit_screen();
                 } else {
                     app.settle();
                     app.moved();
