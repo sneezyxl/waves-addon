@@ -70,3 +70,42 @@ jobs:
           TESTED_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --auto --match-head-commit "$TESTED_SHA"
+
+  windows:
+    name: Start Windows build after automatic merge
+    needs: merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      actions: write
+    steps:
+      # A GITHUB_TOKEN merge suppresses push workflows. Verify the PR first:
+      # --auto can return before the merge completes. Never run PR code here.
+      - name: Confirm the tested head merged and dispatch main without a release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TESTED_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..48}; do
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+            if ! jq -e --arg sha "$TESTED_SHA" '.base.ref == "main" and .head.sha == $sha' <<<"$pr" >/dev/null; then
+              echo "PR target or head changed. Leaving the build to the current run."
+              exit 0
+            fi
+            if jq -e '.merged == true' <<<"$pr" >/dev/null; then
+              if ! jq -e '.merged_by.login == "github-actions[bot]"' <<<"$pr" >/dev/null; then
+                echo "A user merged this PR. The push workflow handles that build."
+                exit 0
+              fi
+              gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/windows.yml/dispatches" -f ref=main
+              echo "Requested Waves Windows on main for PR #$PR_NUMBER."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Merge still pending. Check the PR before requesting a Windows build."
+          exit 1
