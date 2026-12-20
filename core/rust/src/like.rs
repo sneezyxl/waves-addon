@@ -23,11 +23,11 @@ impl Outcome {
     /// The notice the page shows.
     pub fn notice(self) -> &'static str {
         match self {
-            Outcome::Added => "Added to Liked Songs",
-            Outcome::Already => "Already in Liked Songs",
-            Outcome::NoSpotify => "Open Spotify Desktop to like songs",
-            Outcome::NotFound => "Couldn't find the like button in Spotify",
-            Outcome::Failed => "Spotify didn't take the like. Try again.",
+            // Short enough for the artwork tile.
+            Outcome::Added | Outcome::Already => "Liked",
+            Outcome::NoSpotify => "Open Spotify",
+            Outcome::NotFound => "Like not found",
+            Outcome::Failed => "Like failed",
         }
     }
 }

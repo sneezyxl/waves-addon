@@ -56,7 +56,7 @@ header button { width:34px; height:34px }
 button:disabled { opacity:.38; cursor:default }
 #lyrics { height:calc(176px + var(--lyrics-extra,0px)); padding:10px 0; font-size:14px }
 #lyrics { scrollbar-color:color-mix(in srgb,currentColor 32%,transparent) transparent; overflow-x:hidden }
-#lyrics :is(#fetchLyrics,#searchGenius) { width:auto; height:34px; padding:0 16px; border-radius:17px;
+#lyrics #fetchLyrics { width:auto; height:34px; padding:0 16px; border-radius:17px;
   color:var(--paper); background:var(--ink); margin:16px auto }
 #library #spotifySearch { margin-top:0; align-items:center }
 #spotifySearch input { min-width:0; flex:1; margin:0; height:34px; border-radius:16px;
@@ -157,7 +157,8 @@ html[data-layout=banner] .actions { display:flex }
 html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }
 html[data-layout=banner] nav #play { width:40px; height:40px }
-html[data-layout=banner] #player > input { position:absolute; left:0; right:0; bottom:-12px; margin:0; height:8px }
+/* The timeline runs along the bottom of the banner, inside its padding (host.js measures it). */
+html[data-layout=banner] #player > input { position:absolute; left:0; right:0; bottom:-9px; margin:0; height:8px }
 
 /* Banner ticker: the text and a copy run left without stopping (host.js fitTitles). */
 html[data-layout=banner] header section > .ticker { text-overflow:clip;
@@ -178,23 +179,12 @@ html[data-state=idle] main::after { content:""; position:absolute; left:0; botto
   transition:width 1s linear }
 html[data-state=idle][data-still] main::after { transition:none }
 
-/* Micro mode gestures (host.js): hold the tile and a compass shows the four actions; the
-   direction being swiped lights up. The player UI can restyle #compass and html[data-gesture]. */
-#compass { display:none }
-html[data-layout=art] header { position:relative }
-html[data-layout=art][data-gesture] header > #compass { display:block !important; position:absolute; inset:0;
-  background:rgba(0,0,0,.45); pointer-events:none; color:#fff; font-size:15px; line-height:1 }
-#compass > span { position:absolute; opacity:.55; transition:opacity .1s, transform .1s }
-#compass > [data-way=up] { top:6px; left:50%; translate:-50% 0 }
-#compass > [data-way=down] { bottom:6px; left:50%; translate:-50% 0 }
-#compass > [data-way=left] { left:6px; top:50%; translate:0 -50% }
-#compass > [data-way=right] { right:6px; top:50%; translate:0 -50% }
-html[data-gesture=up] #compass > [data-way=up], html[data-gesture=down] #compass > [data-way=down],
-html[data-gesture=left] #compass > [data-way=left], html[data-gesture=right] #compass > [data-way=right] {
-  opacity:1; transform:scale(1.35) }
+/* Micro mode dial (host.js, dial.rs): holding the tile opens a ring of actions outside it.
+   html[data-gesture] is "armed" or the id of the action being swiped toward. */
+html[data-layout=art][data-gesture] header :is(img,#placeholder) { filter:brightness(.7); transition:filter .12s }
 html[data-layout=art][data-acted] header :is(img,#placeholder) { animation:wavesActed .42s ease-out }
 @keyframes wavesActed { 40% { filter:brightness(1.35); transform:scale(.94) } }
-html[data-still] #compass > span { transition:none }
+html[data-still][data-gesture] header :is(img,#placeholder) { transition:none }
 html[data-still][data-acted] header :is(img,#placeholder) { animation:none }
 
 /* Only the unattended, paused player recedes. Input, playback and panels

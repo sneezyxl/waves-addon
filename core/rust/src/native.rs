@@ -123,6 +123,18 @@ pub fn place_sized(window: &Window, x: i32, y: i32, width: i32, height: i32) {
     }
 }
 
+/// Show or hide a window without taking focus from the app in front, above other topmost windows.
+pub fn show_quietly(window: &Window, show: bool) {
+    let Some(h) = hwnd(window) else { return };
+    unsafe {
+        if show {
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
 /// What Waves' own window tells the dock about.
 pub enum Placement {
     /// The person started dragging or resizing Waves.
@@ -404,33 +416,6 @@ fn destination(action:&str) -> Option<String> {
 pub fn open_spotify(action:&str) -> bool {
     let Some(uri)=destination(action) else {return false};
     open_destination(&uri)
-}
-
-// Only send the current artist and title on an explicit search. The renderer
-// supplies a track ID, never a URL, query string or command line.
-fn genius_search(path: &str) -> Option<String> {
-    let query = path.strip_prefix("/api/get?")?;
-    let field = |key: &str| url::form_urlencoded::parse(query.as_bytes())
-        .find(|(name, _)| name.as_ref() == key).map(|(_, value)| value.into_owned());
-    let artist = field("artist_name")?;
-    let title = field("track_name")?;
-    let mut url = url::Url::parse("https://genius.com/search").ok()?;
-    url.query_pairs_mut().append_pair("q", &format!("{artist} {title}"));
-    Some(url.to_string())
-}
-
-pub fn open_genius(path: &str) -> bool {
-    genius_search(path).is_some_and(|uri| open_destination(&uri))
-}
-
-#[test]
-fn genius_only_searches_for_the_recording() {
-    let path = crate::lyrics::query(&serde_json::json!({
-        "title":"A&B #1", "artist":"A+B", "album":"Private", "durationMs":12000
-    })).unwrap();
-    assert_eq!(genius_search(&path).unwrap(), "https://genius.com/search?q=A%2BB+A%26B+%231");
-    assert!(genius_search("https://example.org").is_none());
-    assert!(genius_search("/api/get?track_name=alone").is_none());
 }
 
 fn open_destination(uri: &str) -> bool {
