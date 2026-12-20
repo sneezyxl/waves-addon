@@ -32,11 +32,15 @@ main:has(#appearance:not([hidden])) header::before { content:"Appearance"; font-
 #themes button { padding:0 8px }
 #glass-options, #effects label { min-height:20px }
 #appearance { margin-top:14px }
-#quitWaiting, #quitPlayer {
+#quitWaiting, #quitPlayer, #lrclibTiming, #timingBench {
   font:600 13px "Segoe UI",sans-serif; width:auto; padding:0 12px;
   height:30px; border-radius:15px; margin:12px auto 0;
   background:color-mix(in srgb,currentColor 10%,transparent);
 }
+#lrclibTiming, #timingBench { display:block; margin-top:12px }
+#timingBench { overflow-wrap:anywhere; text-align:left }
+#timingBench[aria-pressed=true] { background:color-mix(in srgb,currentColor 22%,transparent) }
+#lrclibTiming[aria-pressed=true] { background:color-mix(in srgb,currentColor 22%,transparent) }
 #quitWaiting:hover, #quitPlayer:hover { background:#a52b35; color:white }
 #updates { margin-top:14px; padding-top:12px; border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);
   font:13px "Segoe UI",sans-serif }
@@ -226,3 +230,10 @@ html[data-still] #lyrics:not([hidden]) { animation:none }
 @media (prefers-reduced-motion: reduce) {
   main, #waiting, main[data-paused] { transition:none !important; opacity:1 !important }
 }
+
+/* Lyric lines jump the song to that line when clicked (host.js). */
+#lyrics > p { cursor:pointer }
+
+/* Tap-along feedback during a timing benchmark (host.js). */
+#lyrics.tapped { animation:waves-tap .15s ease-out }
+@keyframes waves-tap { from { box-shadow:inset 3px 0 0 color-mix(in srgb,currentColor 70%,transparent) } to { box-shadow:none } }

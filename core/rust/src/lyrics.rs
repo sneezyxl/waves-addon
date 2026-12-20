@@ -83,6 +83,80 @@ fn parse(lrc:&str) -> Vec<Value> {
     rows.into_iter().map(|(_,v)|v).collect()
 }
 
+// A YAML scalar as LRCLIB writes it: plain, 'single quoted' or "double quoted".
+fn scalar(raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+        return inner.replace("''", "'");
+    }
+    if raw.starts_with('"') {
+        if let Ok(Value::String(text)) = serde_json::from_str(raw) { return text; }
+    }
+    raw.to_owned()
+}
+
+// LRCLIB's "lyricsfile" (YAML) for songs with word timing. Only its fixed layout
+// is read: `lines:` entries with text/start_ms/end_ms and `words:` with
+// text/start_ms. Each row gets endMs and parts (one per word), as the contract allows.
+fn parse_lyricsfile(file: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = vec![];
+    let mut inside = false;
+    for line in file.lines().take(20_000) {
+        let indent = line.len() - line.trim_start().len();
+        let body = line.trim();
+        if indent == 0 && !body.starts_with('-') {
+            inside = body == "lines:";
+            continue;
+        }
+        if !inside || body.is_empty() { continue; }
+        let (item, body) = match body.strip_prefix("- ") { Some(rest) => (true, rest), None => (false, body) };
+        let Some((key, value)) = body.split_once(':') else { continue };
+        let value = scalar(value);
+        let depth = indent + if item { 2 } else { 0 };
+        match (depth, key) {
+            (2, "text") if item => {
+                if rows.len() >= 2048 { break; }
+                rows.push(json!({"text": value.trim(), "parts": []}));
+            }
+            (2, "start_ms") | (2, "end_ms") => if let (Some(row), Ok(ms)) = (rows.last_mut(), value.parse::<u64>()) {
+                row[if key == "start_ms" { "startMs" } else { "endMs" }] = json!(ms);
+            },
+            (4, "text") if item => if let Some(parts) = rows.last_mut().and_then(|r| r["parts"].as_array_mut()) {
+                if parts.len() < 256 { parts.push(json!({"text": value})); }
+            },
+            (4, "start_ms") => if let (Some(part), Ok(ms)) = (rows.last_mut().and_then(|r| r["parts"].as_array_mut()).and_then(|p| p.last_mut()), value.parse::<u64>()) {
+                part["startMs"] = json!(ms);
+            },
+            _ => {}
+        }
+    }
+    rows.retain_mut(|row| {
+        let text_ok = row["text"].as_str().is_some_and(|t| !t.is_empty() && t.len() <= 1024);
+        let start = row["startMs"].as_u64();
+        // Keep word timing only when every word has a start inside the line, in order.
+        let parts_ok = row["parts"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(|w| w["startMs"].is_u64()) &&
+            p.windows(2).all(|w| w[0]["startMs"].as_u64() <= w[1]["startMs"].as_u64()));
+        if !parts_ok { if let Some(o) = row.as_object_mut() { o.remove("parts"); } }
+        if row["endMs"].as_u64().zip(start).is_some_and(|(e, s)| e <= s) {
+            if let Some(o) = row.as_object_mut() { o.remove("endMs"); }
+        }
+        text_ok && start.is_some()
+    });
+    rows.sort_by_key(|r| r["startMs"].as_u64());
+    rows
+}
+
+// Word-timed rows when LRCLIB has them for this entry, otherwise its line-timed rows.
+fn rows_of(item: &Value) -> Vec<Value> {
+    if item["hasWordSync"] == true {
+        let rows = parse_lyricsfile(item["lyricsfile"].as_str().unwrap_or(""));
+        if !rows.is_empty() { return rows; }
+    }
+    parse(item["syncedLyrics"].as_str().unwrap_or(""))
+}
+
+fn word_timed(rows: &[Value]) -> bool { rows.iter().any(|r| r["parts"].is_array()) }
+
 pub fn query(p:&Value) -> Option<String> {
     let mut q=url::form_urlencoded::Serializer::new(String::new());
     for (name,key) in [("track_name","title"),("artist_name","artist"),("album_name","album")] {
@@ -143,44 +217,57 @@ fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<(V
     let exact = fetch(path)?;
     let mut reason = unavailable(&exact);
     if reason == Outcome::Instrumental { return Some((vec![], reason)); }
-    let rows = parse(exact["syncedLyrics"].as_str().unwrap_or(""));
-    if !rows.is_empty() { return Some((rows, Outcome::Exact)); }
+    let rows = rows_of(&exact);
+    if word_timed(&rows) { return Some((rows, Outcome::Exact)); }
 
     // One album-independent search after a miss or unsynced result. Never
     // retry network failures/rate limits or guess a version without duration.
-    let query = path.strip_prefix("/api/get?")?;
+    let Some(query) = path.strip_prefix("/api/get?") else {
+        return (!rows.is_empty()).then_some((rows, Outcome::Exact));
+    };
     let fields: std::collections::HashMap<_,_> = url::form_urlencoded::parse(query.as_bytes()).collect();
     let Some(seconds) = fields.get("duration").and_then(|s| s.parse::<f64>().ok()) else {
+        if !rows.is_empty() { return Some((rows, Outcome::Exact)); }
         if reason == Outcome::Missing { reason = Outcome::NoDuration; }
         return Some((vec![], reason));
     };
+    // Line-timed already: one search for another upload of the same recording
+    // that has word timing. Keep the line times when there is none.
+    let fallback = rows;
     let title = fields.get("track_name")?;
     let artist = fields.get("artist_name")?;
     let mut search = url::form_urlencoded::Serializer::new(String::new());
     search.append_pair("track_name", title).append_pair("artist_name", artist);
-    let results = fetch(&format!("/api/search?{}", search.finish()))?;
+    let Some(results) = fetch(&format!("/api/search?{}", search.finish())) else {
+        return (!fallback.is_empty()).then(|| (fallback, Outcome::Exact));
+    };
     let (title, artist) = (normalized(title), normalized(artist));
     if exact.is_null() && results.as_array().is_some_and(|items| !items.is_empty()) {
         reason = Outcome::Mismatch;
     }
     let mut best = Vec::new();
     let mut distance = f64::INFINITY;
+    let mut words = false;
     for item in results.as_array().into_iter().flatten().take(20) {
         let Some(duration) = item["duration"].as_f64() else { continue };
         let delta = (duration - seconds).abs();
-        if delta > 2.0 || delta >= distance ||
+        let timed = item["hasWordSync"] == true;
+        // Word timing beats a closer duration; otherwise the closest wins.
+        if delta > 2.0 || (words && !timed) || (words == timed && delta >= distance) ||
             normalized(item["trackName"].as_str().unwrap_or("")) != title ||
             normalized(item["artistName"].as_str().unwrap_or("")) != artist { continue; }
         if matches!(reason, Outcome::Missing | Outcome::Mismatch) {
             reason = unavailable(item);
         }
         if item["instrumental"] == true { continue; }
-        let lines = parse(item["syncedLyrics"].as_str().unwrap_or(""));
-        if !lines.is_empty() {
+        let lines = rows_of(item);
+        if !lines.is_empty() && (word_timed(&lines) || !words) {
+            words = word_timed(&lines);
             best = lines;
             distance = delta;
         }
     }
+    if !fallback.is_empty() && !words { return Some((fallback, Outcome::Exact)); }
     if !best.is_empty() { reason = Outcome::Search; }
     Some((best, reason))
 }
@@ -280,7 +367,7 @@ fn misses_retry_successes_cache_and_errors_stop() {
     assert!(cache.resolve(path.into(), |_| { count += 1; Some(Value::Null) }).unwrap().0.is_empty());
     assert_eq!(count, 2);
     let rows = cache.resolve(path.into(), |url| {
-        assert_eq!(url, path);
+        if url != path { assert!(url.starts_with("/api/search?")); return Some(json!([])); }
         Some(json!({"syncedLyrics":"[00:01]ok"}))
     }).unwrap();
     assert_eq!(rows.1, Outcome::Exact);
@@ -356,4 +443,61 @@ fn diagnostic_reasons_do_not_expose_search_data() {
         "duration":120,"plainLyrics":"private"}])),Outcome::Plain);
     assert_eq!(Outcome::Http(429).label(),"rate limited (429)");
     assert_ne!(Outcome::Http(503).label(),Outcome::Network.label());
+}
+
+#[cfg(test)]
+const WORD_FILE: &str = "version: '1.0'
+metadata:
+  title: Song
+  artist: Band
+plain: |
+  - text: not a line
+lines:
+- text: Yeah
+  start_ms: 14280
+  end_ms: 15711
+  words:
+  - text: Yeah
+    start_ms: 14319
+- text: I've been tryna call
+  start_ms: 27880
+  end_ms: 28978
+  words:
+  - text: 'I''ve '
+    start_ms: 27919
+  - text: \"been \"
+    start_ms: 28308
+  - text: 'tryna '
+    start_ms: 28599
+  - text: call
+    start_ms: 28910
+";
+
+#[test]
+fn word_timed_lyricsfile_becomes_parts() {
+    let rows = parse_lyricsfile(WORD_FILE);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1], json!({"startMs":27880,"endMs":28978,"text":"I've been tryna call","parts":[
+        {"text":"I've ","startMs":27919},{"text":"been ","startMs":28308},
+        {"text":"tryna ","startMs":28599},{"text":"call","startMs":28910}]}));
+    // A word without a time drops the word timing but keeps the line.
+    let broken = WORD_FILE.replace("    start_ms: 28599\n", "");
+    let rows = parse_lyricsfile(&broken);
+    assert!(rows[1].get("parts").is_none() && rows[1]["startMs"] == 27880);
+}
+
+#[test]
+fn search_prefers_an_upload_with_word_timing() {
+    let path = "/api/get?track_name=Song&artist_name=Band&duration=200";
+    let item = |duration: f64, words: bool| json!({"trackName":"Song","artistName":"Band","duration":duration,
+        "syncedLyrics":"[00:14.28]Yeah","hasWordSync":words,"lyricsfile":if words { WORD_FILE } else { "" }});
+    let (rows, outcome) = lookup(path, |url| Some(if url == path { item(200.0, false) }
+        else { json!([item(200.0, false), item(201.5, true)]) })).unwrap();
+    assert_eq!(outcome, Outcome::Search);
+    assert!(word_timed(&rows));
+    // No word-timed upload: keep the exact line times.
+    let (rows, outcome) = lookup(path, |url| Some(if url == path { item(200.0, false) }
+        else { json!([item(203.0, true)]) })).unwrap();
+    assert_eq!(outcome, Outcome::Exact);
+    assert!(!word_timed(&rows) && rows.len() == 1);
 }
