@@ -123,7 +123,15 @@ html[data-layout=banner] header section { display:flex; align-items:baseline; ga
 html[data-layout=banner] header section > * { flex:0 1 auto; min-width:0; margin:0 }
 html[data-layout=banner] h1 { font-size:17px }
 html[data-layout=banner] #artist { font-size:14px; opacity:.85 }
-html[data-layout=banner] :is(#album, .tools, #expand, footer, #lyrics, #sound, #library, #appearance) { display:none !important }
+html[data-layout=banner] :is(#album, .tools, #expand, footer, #lyrics, #library, #appearance) { display:none !important }
+html[data-layout=banner] #player:has(#sound:not([hidden])) { flex-wrap:wrap; height:auto; row-gap:0 }
+html[data-layout=banner] header { height:46px }
+html[data-layout=banner] #sound { flex:0 0 100%; margin:6px 0 }
+
+html[data-layout=art] main { padding:0; overflow:hidden }
+html[data-layout=art] #player > :not(header),
+html[data-layout=art] header > :not(img,#placeholder) { display:none !important }
+html[data-layout=art] header :is(img,#placeholder) { width:100%; border-radius:0; box-shadow:none }
 html[data-layout=banner] .actions { display:flex }
 html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }

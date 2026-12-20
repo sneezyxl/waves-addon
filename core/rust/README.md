@@ -4,6 +4,8 @@ Extract the ZIP and open Waves.exe on Windows 10 (19041+) or 11 x64 with the Mic
 
 Drag the header or waiting screen. Open the gear menu and select Quit Waves, or press Alt+F4 when focused. The waiting screen has its own Quit Waves button. The player is borderless and always on top. Shortcuts are global. Waves reports conflicts instead of overriding other apps.
 
+In the wide banner, click the speaker to open volume below the controls. Double-click the cover to switch between the banner and full controls. Triple-click it for an artwork-only tile. Double-click the tile to restore full controls at the previous width. You can still drag the cover to move Waves.
+
 | Hold Ctrl+Alt and press | Action |
 | --- | --- |
 | W | Toggle click-through. Unlock before dragging or closing. |

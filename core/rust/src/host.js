@@ -30,17 +30,19 @@
   let lastLayout = '', extra = 0
   // The player's shape follows the window width (see host.css). A banner is one line tall.
   const shapeFor = width => width >= 720 ? 'banner' : width >= 520 ? 'wide' : width < 360 ? 'compact' : 'card'
+  let artworkOnly = false, expanded = false
   const measure = () => {
-    const shape = shapeFor(innerWidth)
+    const shape = artworkOnly && !panel.hidden ? 'art' :
+      expanded && innerWidth >= 720 ? 'wide' : shapeFor(innerWidth)
     if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
     const banner = shape === 'banner' && !panel.hidden
     const card = panel.hidden ? waiting : panel
     const content = panel.hidden ? document.querySelector('#quitWaiting') : document.querySelector('#player')
-    const grow = !banner && !panel.hidden && !lyricsPane.hidden && appearance.hidden
+    const grow = shape !== 'art' && !banner && !panel.hidden && !lyricsPane.hidden && appearance.hidden
     const bottom = content.getBoundingClientRect().bottom - card.getBoundingClientRect().top
     const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
     fitLyrics(grow, height)
-    const layout = height + ':' + (grow ? 1 : 0)
+    const layout = shape === 'art' ? '88:0:art' : height + ':' + (grow ? 1 : 0)
     if (layout !== lastLayout) {
       lastLayout = layout
       send('height:' + layout)
@@ -69,6 +71,7 @@
   // Edges docked against the screen (compass letters from setDock) can't be grabbed.
   let flush = ''
   function edgeAt(x, y) {
+    if (artworkOnly) return ''
     const banner = document.documentElement.dataset.layout === 'banner'
     const tall = !panel.hidden && appearance.hidden && !banner
     const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
@@ -100,7 +103,7 @@
   }, true)
   document.addEventListener('mousedown', event => {
     if (event.button === 0 && event.target.closest('header,#waiting') &&
-        !event.target.closest('button,input')) send('drag')
+        !event.target.closest('button,input,header img,#placeholder')) send('drag')
   })
   const get = selector => document.querySelector(selector)
   const expand = get('#expand'), lyrics = get('#lyrics')
@@ -113,6 +116,40 @@
   placeholder.setAttribute('aria-hidden','true')
   placeholder.textContent = '♫'
   cover.after(placeholder)
+
+  // A native drag on mouse-down swallows clicks. Wait for movement on the artwork.
+  let press, pendingDouble
+  function changeView(tile) {
+    expanded = !tile && (artworkOnly || !expanded)
+    artworkOnly = tile
+    if (!sound.hidden) speaker.click()
+    if (!library.hidden) save.click()
+    measure()
+    fitTitles()
+  }
+  for (const art of [cover, placeholder]) {
+    art.title = 'Drag to move · Double-click for controls or banner · Triple-click for artwork only'
+    art.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return
+      clearTimeout(pendingDouble)
+      press = [e.clientX, e.clientY]
+      if (e.isTrusted) art.setPointerCapture(e.pointerId)
+    })
+    art.addEventListener('pointermove', e => {
+      if (!press || !(e.buttons & 1) || Math.hypot(e.clientX - press[0], e.clientY - press[1]) < 5) return
+      press = null
+      art.releasePointerCapture(e.pointerId)
+      send('drag')
+    })
+    art.addEventListener('pointercancel', () => { press = null })
+    art.addEventListener('click', e => {
+      if (!press) return
+      press = null
+      // Keep the target still until a possible third click has landed.
+      if (e.detail === 2) pendingDouble = setTimeout(() => changeView(false), 350)
+      if (e.detail === 3) changeView(true)
+    })
+  }
   // The pane can be wanted even when Spotify supplies every line and
   // the person has never granted permission to contact LRCLIB.
   let current = null, requested = false, active = false, automatic = false
@@ -127,7 +164,7 @@
   function stopClock() { clearInterval(timer); anchor = null }
   function updateClock() {
     clearInterval(timer)
-    if (!lyrics.hidden && anchor?.playing && appearance.hidden && document.documentElement.dataset.layout !== 'banner') {
+    if (!artworkOnly && !lyrics.hidden && anchor?.playing && appearance.hidden && document.documentElement.dataset.layout !== 'banner') {
       timer = setInterval(() => {
         const positionMs = Math.min(current.durationMs, Math.round(anchor.positionMs + performance.now() - anchor.at))
         receive({type:'timeline_tick',payload:{trackId:current.trackId,playing:true,positionMs}})
@@ -446,6 +483,8 @@
   window.deliver = event => {
     if (!event) {
       beforeSettings = null
+      clearTimeout(pendingDouble)
+      artworkOnly = expanded = false
       closeExtras()
       clearInterval(poll)
       stopClock()
@@ -548,7 +587,7 @@
   // spotifyState: idle (pane closed), waiting (asked Spotify), on, off (use LRCLIB).
   let spotifySent = false, fallback
   function wantSpotify() {
-    const want = !lyrics.hidden && !panel.hidden && document.documentElement.dataset.layout !== 'banner'
+    const want = !lyrics.hidden && !panel.hidden && !artworkOnly && document.documentElement.dataset.layout !== 'banner'
     if (want === spotifySent) return
     spotifySent = want
     clearTimeout(fallback)
