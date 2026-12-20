@@ -167,7 +167,11 @@ impl Host {
     fn new_song(&mut self, id: &str) {
         if id.is_empty() || id == self.song { return; }
         self.song = id.to_owned();
-        self.spotify_status = "waiting";
+        // The reader deduplicates consecutive Off events across songs.
+        // Keep that state until a page arrives, but never reuse old timing.
+        if matches!(self.spotify_status, "synced" | "no timing") {
+            self.spotify_status = "waiting";
+        }
         self.lyric_status = None;
         let (Some(front), Some(anchor)) = (self.front.clone(), self.dock.anchor) else { return };
         if self.spots.played(&spots::key(&front), anchor, self.look()) {
@@ -472,6 +476,9 @@ fn main() {
             Event::UserEvent(Action::SpotifyLyrics(state)) if app.spotify_wanted && app.ready => match state {
                 spotify_lyrics::State::Lines(page) => {
                     if let Some(id)=app.track.as_ref().map(|t| t.0.clone()) {
+                        if matches!(app.spotify_status, "minimized" | "unavailable") {
+                            app.spotify_status = "waiting";
+                        }
                         // Spotify's highlight shows up a moment after the line starts.
                         let at=app.position().saturating_sub(250);
                         use spotify_lyrics::SyncUpdate;
@@ -492,7 +499,7 @@ fn main() {
                 }
                 spotify_lyrics::State::Off(why) => {
                     app.spotify_lines.reset();
-                    app.spotify_status = if why.contains("minimized") { "minimized" } else { "unavailable" };
+                    app.spotify_status = if why == spotify_lyrics::MINIMIZED { "minimized" } else { "unavailable" };
                     let closed=why==spotify_lyrics::CLOSED;
                     app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
