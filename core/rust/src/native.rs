@@ -28,12 +28,26 @@ pub fn alert(text: &str) {
     }
 }
 
+// The single-instance mutex, kept open until Waves exits or hands over to an update.
+static INSTANCE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 pub fn first_instance() -> bool {
-    // Keep the mutex handle open for the lifetime of the process.
     unsafe {
         let handle = CreateMutexW(null(), 0, wide(r"Local\WavesRustPlayer").as_ptr());
-        !handle.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
+        if handle.is_null() { return false; }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            return false;
+        }
+        INSTANCE.store(handle as isize, Relaxed);
+        true
     }
+}
+
+/// Let the updated player that this one starts take over as the single instance.
+pub fn release_instance() {
+    let handle = INSTANCE.swap(0, Relaxed);
+    if handle != 0 { unsafe { windows_sys::Win32::Foundation::CloseHandle(handle as _); } }
 }
 
 /// Cut the window to the player's outline. `radii` are CSS px, clockwise from top-left;

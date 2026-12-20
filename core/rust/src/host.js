@@ -18,6 +18,42 @@
   quit.textContent = 'Quit Waves'
   appearance.append(quit)
   quit.onclick = document.querySelector('#quitWaiting').onclick = () => send('close')
+
+  // Waves Dev updates (core/rust/src/update.rs): a line in Settings and a Restart / Later bar.
+  const updates = document.createElement('div')
+  updates.id = 'updates'
+  updates.innerHTML = '<span></span><label><input type="checkbox">Dev updates</label>' +
+    '<button type="button" data-u="check">Check now</button>' +
+    '<button type="button" data-u="previous" hidden>Previous build</button>'
+  appearance.insertBefore(updates, quit)
+  const updateText = updates.querySelector('span')
+  const updateToggle = updates.querySelector('input')
+  const bar = document.createElement('div')
+  bar.id = 'updateBar'
+  bar.setAttribute('role', 'alert')
+  bar.hidden = true
+  bar.innerHTML = '<span></span><button type="button" data-u="restart">Restart</button>' +
+    '<button type="button" data-u="later">Later</button>'
+  document.body.append(bar)
+  updateToggle.onchange = () => send(updateToggle.checked ? 'update:on' : 'update:off')
+  for (const b of document.querySelectorAll('#updates button, #updateBar button')) {
+    b.onclick = () => {
+      if (b.dataset.u === 'previous') b.disabled = true
+      if (b.dataset.u === 'restart' || b.dataset.u === 'later') bar.hidden = true
+      send('update:' + b.dataset.u)
+    }
+  }
+  window.updateState = s => {
+    updateText.textContent = 'Build ' + s.build + (s.note ? ' · ' + s.note : '')
+    updateToggle.checked = s.on
+    updateToggle.disabled = s.local
+    updates.querySelector('[data-u=check]').hidden = !s.on || s.local
+    const back = updates.querySelector('[data-u=previous]')
+    back.hidden = !s.previous
+    back.disabled = false
+    bar.firstChild.textContent = 'Update ready · ' + s.ready
+    bar.hidden = !s.ready
+  }
   settings.addEventListener('click', () => {
     settings.title = appearance.hidden ? 'Appearance settings' : 'Done'
     settings.setAttribute('aria-label', settings.title)
