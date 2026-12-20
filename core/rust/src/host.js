@@ -33,7 +33,13 @@
   }
   timing.onclick = () => allowLrclib(!allowed)
   allowLrclib(allowed)
-  appearance.append(timing, quit)
+  // One-song karaoke timing benchmark (see "Timing benchmark" below).
+  const benchButton = document.createElement('button')
+  benchButton.id = 'timingBench'
+  benchButton.type = 'button'
+  benchButton.textContent = 'Record timing benchmark'
+  benchButton.title = 'For one song: log when each word lights up and how loud the vocals are, then save a file'
+  appearance.append(timing, benchButton, quit)
   quit.onclick = document.querySelector('#quitWaiting').onclick = () => send('close')
   settings.addEventListener('click', () => {
     settings.title = appearance.hidden ? 'Appearance settings' : 'Done'
@@ -326,6 +332,68 @@
       }, 100)
     }
   }
+
+  // Timing benchmark. For one song, logs when each karaoke word starts and finishes
+  // lighting up, next to Spotify's vocal and bass loudness every 10 ms (core measures
+  // it from Spotify's audio only while this runs; no sound is kept). Saved as one
+  // JSON file in %APPDATA%\Waves to compare the fill with where the voice really is.
+  let bench = null
+  const songNow = () => anchor ? anchor.positionMs + (anchor.playing ? performance.now() - anchor.at : 0) : 0
+  function benchLabel(text) { benchButton.textContent = text }
+  function startBench() {
+    if (!current) return notify('Play a song first')
+    bench = {version: 1, track: {title: current.title, artist: current.artist, album: current.album,
+      durationMs: current.durationMs}, startedAtMs: Math.round(songNow()), frames: [], words: {}, mode: ''}
+    if (!appearance.hidden) settings.click()
+    benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
+    send('bench:on')
+    benchLabel('Recording timing… press to stop and save')
+    benchButton.setAttribute('aria-pressed', 'true')
+    notify('Benchmark recording: play the song to the end')
+  }
+  function stopBench() {
+    if (!bench) return
+    const data = bench
+    bench = null
+    benchObserver.disconnect()
+    send('bench:off')
+    benchButton.removeAttribute('aria-pressed')
+    data.stoppedAtMs = Math.round(songNow())
+    data.lines = displayed.map(line => ({startMs: line.startMs, endMs: line.endMs, text: line.text,
+      parts: Array.isArray(line.parts) ? line.parts.map(p => ({startMs: p.startMs, text: p.text})) : undefined}))
+    data.words = Object.entries(data.words).map(([key, w]) => ({line: +key.split(':')[0], word: +key.split(':')[1], ...w}))
+    if (!data.frames.length) { benchLabel('Record timing benchmark'); return notify('No audio heard from Spotify') }
+    benchLabel('Saving benchmark…')
+    send('bench:save:' + JSON.stringify(data))
+  }
+  window.benchSaved = path => {
+    benchLabel(path ? 'Saved: ' + path : 'Could not save the benchmark')
+    if (path) notify('Benchmark saved')
+  }
+  window.benchFrames = ({frames, ago}) => {
+    if (!bench) return
+    if (ago < 0 && !frames.length) { stopBench(); return notify('Could not listen to Spotify') }
+    if (!anchor?.playing) return
+    const end = songNow() - Math.max(0, ago)
+    frames.forEach(([voice, bass], i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), voice, bass]))
+  }
+  // When each word span's fill starts (above 0) and completes (100%).
+  const benchObserver = new MutationObserver(records => {
+    if (!bench) return
+    const t = Math.round(songNow())
+    for (const record of records) {
+      const span = record.target
+      const row = span.parentElement
+      if (span.tagName !== 'SPAN' || !row?.matches('p')) continue
+      const fill = parseFloat(span.style.getPropertyValue('--fill'))
+      const key = [...lyrics.children].indexOf(row) + ':' + [...row.children].indexOf(span)
+      const w = bench.words[key] ??= {text: span.textContent}
+      if (fill > 0 && w.litMs === undefined) w.litMs = t
+      if (fill >= 100 && w.fullMs === undefined) w.fullMs = t
+      bench.mode = get('#lyric-style small')?.textContent || bench.mode
+    }
+  })
+  benchButton.onclick = () => bench ? stopBench() : startBench()
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.
@@ -746,6 +814,7 @@
     }
     const p = event.payload
     const changed = event.type === 'track_updated' && current?.trackId !== p.trackId
+    if (changed && bench) stopBench()
     if (changed) {
       panel.removeAttribute('data-paused')
       stopClock()

@@ -2,6 +2,7 @@
 mod media;
 mod motion;
 mod audio;
+mod bench;
 mod dial;
 mod dock;
 mod like;
@@ -48,6 +49,8 @@ enum Action {
     DialReady,
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
+    // Vocal/bass loudness from Spotify's audio during a timing benchmark.
+    Bench(bench::Report),
     Dock(native::Placement),
     // The app now in front (its exe name), or None when it can't be read.
     Front(Option<String>),
@@ -367,6 +370,11 @@ fn main() {
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
+    // Captures audio only between bench:on and bench:off (one benchmark song).
+    let bench_tx=(!smoke).then(|| {
+        let proxy=app.proxy.clone();
+        bench::start(move |report| { let _=proxy.send_event(Action::Bench(report)); })
+    });
     let search_tx=search::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
@@ -421,6 +429,11 @@ fn main() {
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
+                "bench:on" | "bench:off" => if let Some(tx)=&bench_tx { let _=tx.try_send(msg == "bench:on"); },
+                s if s.starts_with("bench:save:") => {
+                    let saved = bench::save(&s["bench:save:".len()..]).map(|p| p.display().to_string());
+                    app.script(&format!("window.benchSaved && benchSaved({})", serde_json::json!(saved)));
+                }
                 "lrclib:allow" => app.lrclib_ok = true,
                 "lrclib:deny" => { app.lrclib_ok = false; app.lrclib_asked = None; }
                 "lyrics" if !smoke => {
@@ -640,6 +653,10 @@ fn main() {
                     let opened=uri.is_some_and(|u| native::open_spotify(&u));
                     app.script(if opened { "notify('Opened in Spotify')" } else { "notify('Could not play that. Search again.')" });
                 }
+            }
+            Event::UserEvent(Action::Bench(report)) if app.ready => {
+                app.script(&format!("window.benchFrames && benchFrames({})",
+                    serde_json::json!({"frames": report.frames, "ago": report.ago_ms})));
             }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
             Event::UserEvent(Action::Key(c)) => app.command(c),
