@@ -1,6 +1,7 @@
 use crate::{dock::Rect, media::Control, Action};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use tao::{event_loop::EventLoopProxy, window::Window};
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
@@ -159,6 +160,52 @@ pub fn release_velocity() -> (f64, f64) {
     crate::motion::velocity(&samples, at(std::time::Instant::now()))
 }
 
+// Height rule for edge drags, in physical px, kept by size.rs: the range Windows' sizing loop
+// may use, and for side drags with lyrics closed the exact content height. Applying it in
+// WM_SIZING means the window follows the content as it is dragged wider or narrower, instead of
+// the controls spilling past the edge until the drag ends.
+static HEIGHT_MIN: AtomicI32 = AtomicI32::new(0);
+static HEIGHT_MAX: AtomicI32 = AtomicI32::new(0);
+static HEIGHT_PIN: AtomicI32 = AtomicI32::new(0);
+// Docked to the bottom: height changes during a side drag move the top edge, not the bottom.
+static GROW_UP: AtomicBool = AtomicBool::new(false);
+
+pub fn set_height_rule(min: i32, max: i32, pin: i32, grow_up: bool) {
+    HEIGHT_MIN.store(min, Relaxed);
+    HEIGHT_MAX.store(max.max(min), Relaxed);
+    HEIGHT_PIN.store(pin, Relaxed);
+    GROW_UP.store(grow_up, Relaxed);
+}
+
+/// The height a window being sized by `edge` (WMSZ_*) should have instead of `height`.
+pub fn ruled_height(height: i32, side: bool) -> i32 {
+    let (lo, hi, pin) = (HEIGHT_MIN.load(Relaxed), HEIGHT_MAX.load(Relaxed), HEIGHT_PIN.load(Relaxed));
+    if side && pin > 0 { pin } else if lo > 0 { height.clamp(lo, hi.max(lo)) } else { height }
+}
+
+// Change a rect's height for a drag on `edge`, keeping the edge the person isn't holding.
+fn rule_rect(r: &mut RECT, edge: u32) {
+    let side = edge == WMSZ_LEFT || edge == WMSZ_RIGHT;
+    let h = ruled_height(r.bottom - r.top, side);
+    if h == r.bottom - r.top { return; }
+    let from_top = matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) || side && GROW_UP.load(Relaxed);
+    if from_top { r.top = r.bottom - h } else { r.bottom = r.top + h }
+}
+
+/// Mid-drag, when the content height changed between mouse moves: apply the rule now.
+pub fn enforce_height(window: &Window, side: bool) {
+    let Some(h) = hwnd(window) else { return };
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut r) == 0 { return; }
+        let before = r;
+        rule_rect(&mut r, if side { WMSZ_LEFT } else { WMSZ_BOTTOM });
+        if (r.top, r.bottom) != (before.top, before.bottom) {
+            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 // Last preview sent during this drag, so each mouse move doesn't send one.
 static PREVIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
 
@@ -183,6 +230,12 @@ unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: 
                 let _ = proxy.send_event(Action::Dock(Placement::Preview(bits)));
             }
             DefSubclassProc(h, msg, w, l)
+        }
+        WM_SIZING => {
+            let out = DefSubclassProc(h, msg, w, l);
+            rule_rect(&mut *(l as *mut RECT), w as u32);
+            let _ = out;
+            1
         }
         WM_ENTERSIZEMOVE => {
             if let Ok(mut t) = TRAIL.lock() { t.clear(); }

@@ -111,8 +111,8 @@ header section > .long:hover > .scroll { animation-play-state:paused }
 header img, #placeholder { width:clamp(48px,20vw,120px) }
 nav { max-width:min(100%,420px) }
 html[data-layout=compact] #album { display:none }
-html[data-layout=compact] h1 { font-size:18px }
-html[data-layout=wide] h1 { font-size:24px }
+/* The title grows with the width instead of jumping at 360 and 520 px, so a resize stays smooth. */
+h1 { font-size:clamp(18px, calc(7px + 3.9vw), 24px) }
 html[data-layout=wide] #lyrics p { font-size:26px }
 
 html[data-layout=banner] main { padding:8px 16px 10px }

@@ -452,7 +452,8 @@ fn main() {
                 }
                 s if s.starts_with("resize:") => {
                     if let Some(edge) = size::edge(&s[7..]) {
-                        if app.window.drag_resize_window(edge).is_ok() { app.layout.start(); }
+                        let side = matches!(&s[7..], "e" | "w");
+                        if app.window.drag_resize_window(edge).is_ok() { app.layout.start(side); }
                     }
                 }
                 s if s.starts_with("height:") => {
