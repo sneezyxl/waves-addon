@@ -41,32 +41,26 @@ The shortcut is global while Waves runs. If Windows reports a shortcut conflict,
 
 ## Waves Dev for Windows
 
-On each developer PC, install PowerShell 7.4+ and GitHub CLI, then sign in once with
-`gh auth login` if needed. In a trusted checkout of main, run from the repository root:
+For Jose and Augie: every successful main build also lands on the public
+[Waves Dev prerelease](https://github.com/sneezyxl/waves-addon/releases/tag/dev).
+Download **Waves-Dev.exe** from there once and open it. Nothing else to install,
+no PowerShell, GitHub CLI or sign-in.
 
-```powershell
-pwsh -NoProfile -File ./core/tools/WavesDev.ps1 -Install
-```
+After that, Waves checks that page at launch and every three hours. When a newer
+main build is out, it downloads it next to Waves-Dev.exe, checks its SHA-256 against
+the build's `build.json`, and shows **Update ready · abc1234** with **Restart** and
+**Later**. Nothing changes until you pick Restart. Restart starts the new build and
+closes this one only once the new player is up. If it doesn't start within 45 seconds,
+the old file goes back, Waves reopens and that build is skipped until a newer one.
+Playback is never touched, and window size, dock and app spots carry over as on any
+reopen.
 
-This copies the launcher to %LOCALAPPDATA%\WavesDev and creates a **Waves Dev**
-desktop shortcut. Reinstall when the launcher itself changes. Quit the existing
-player first, especially after a benchmark. Use this shortcut instead of opening
-the portable ZIP. It checks at launch only. No service runs in the background.
-A first launch needs a successful Windows build containing the ready signal.
+Settings shows the build you're on, a **Dev updates** switch, **Check now** and
+**Previous build**, which goes back one build and skips the one you left until a newer
+one is out. Updates are on by default only for a file named `Waves-Dev*.exe`. The
+numbered public releases stay off unless you turn the switch on. Local builds never
+update. Files next to the player: `Waves-Dev.update.exe` (downloaded, waiting) and
+`Waves-Dev.previous.exe` (one build back). Choices live in `%APPDATA%\Waves\update.json`.
 
-The launcher trusts this repository's main workflow and GitHub account access.
-It looks through the latest 100 main commits and 100 main Windows runs, including
-automatic merge dispatches. It verifies the ZIP against GitHub's artifact SHA-256
-before extracting Waves.exe. This is a developer channel for unsigned code.
-It records commit, run, and executable hash in state.json. An unavailable update
-falls back to the cached version. Only a player that signals UI readiness within
-30 seconds becomes current. If an unconfirmed player stays open, quit it manually.
-
-To go back one working build and pause updates, quit Waves and run in PowerShell:
-
-```powershell
-pwsh -NoProfile -File "$env:LOCALAPPDATA\WavesDev\WavesDev.ps1" -Rollback
-```
-
-Replace `-Rollback` with `-Resume` to unpause or retry a failed build.
-Run `pwsh -File ./core/tools/test-waves-dev.ps1` for isolated launcher tests.
+This trusts GitHub and this repository's main workflow. It is a developer channel
+for unsigned code, not a public auto-updater.
