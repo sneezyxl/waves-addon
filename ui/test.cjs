@@ -69,6 +69,15 @@ function browserTest() {
     get('#speaker').click()
     check(get('#sound').hidden,'hide volume')
     check(get('p[aria-current]').textContent==='The tide rolls in','active line')
+    const firstLyric = get('#lyrics p[aria-current]')
+    function checkEmphasis(active, other) {
+      const current = getComputedStyle(active), inactive = getComputedStyle(other)
+      check(current.backgroundColor==='rgba(0, 0, 0, 0)' && current.color===inactive.color,'text-only lyric highlight')
+      check(current.fontWeight==='700' && inactive.fontWeight==='400' &&
+        current.opacity==='1' && Number(inactive.opacity)<1,'active lyric emphasis')
+      check(current.paddingInlineStart===inactive.paddingInlineStart,'aligned lyric text')
+    }
+    checkEmphasis(firstLyric, firstLyric.nextElementSibling)
     get('#play').click()
     check(playing,'play')
     get('#play').click()
@@ -78,6 +87,7 @@ function browserTest() {
     seek.oninput()
     seek.onchange()
     check(ms===30000 && currentLine()==='From the last train home','seek')
+    checkEmphasis(get('#lyrics p[aria-current]'), firstLyric)
     function currentLine() { return get('p[aria-current]').textContent }
     const openSave = () => get('#save').click()
     const liked = get('[value=liked]'), raid = get('[value=raid]')
