@@ -42,6 +42,9 @@ pub struct Timing {
     // When Spotify's lines last changed, and when Waves first saw a new song with old lines.
     lines_at: Option<Instant>, switch_at: Option<Instant>,
     missing_since: Option<Instant>, fallback: bool,
+    // LRCLIB's timed lines for this track, and their times matched to Spotify's lines.
+    reference: Option<(String, Vec<(u64, String)>)>, matched: Option<Vec<Option<u64>>>,
+    sent: Vec<Value>,
 }
 
 // Spotify's page and Windows' media info change songs within a few seconds of each other.
@@ -51,6 +54,41 @@ pub enum SyncUpdate { Keep, Show(Vec<Value>), Fallback }
 
 impl Timing {
     pub fn reset(&mut self) { *self = Timing::default(); }
+
+    // LRCLIB's timed lines for a track. When they match Spotify's lines, their times
+    // replace the ones Waves sees, so lines start and end on time instead of after
+    // Spotify's highlight, and the next line's start is known before it is reached.
+    pub fn set_reference(&mut self, track: &str, rows: &[Value], duration: u64) -> Option<Vec<Value>> {
+        let rows = rows.iter().filter_map(|r| Some((r["startMs"].as_u64()?, r["text"].as_str()?.to_owned()))).collect();
+        self.reference = Some((track.to_owned(), rows));
+        if self.track != track { return None; }
+        self.rematch();
+        self.emit(duration)
+    }
+
+    fn rematch(&mut self) {
+        self.matched = match &self.reference {
+            Some((t, rows)) if *t == self.track => align(&self.lines, rows),
+            _ => None,
+        };
+    }
+
+    fn emit(&mut self, duration: u64) -> Option<Vec<Value>> {
+        let rows = self.rows(duration);
+        (rows != self.sent).then(|| { self.sent = rows.clone(); rows })
+    }
+
+    // How far Spotify's highlight runs from LRCLIB's times, from lines seen on both.
+    // A different recording or edit can shift every line, so follow Spotify when the
+    // two disagree by more than a moment.
+    fn offset(&self, matched: &[Option<u64>]) -> i64 {
+        let mut d: Vec<i64> = self.times.iter().zip(matched)
+            .filter_map(|(seen, lrc)| Some(*seen.as_ref()? as i64 - *lrc.as_ref()? as i64)).collect();
+        if d.len() < 2 { return 0; }
+        d.sort_unstable();
+        let m = d[d.len() / 2];
+        if m.abs() >= 1500 { m } else { 0 }
+    }
 
     pub fn synced(&self, track: &str) -> bool {
         self.track == track && self.current.is_some() && !self.fallback
@@ -92,8 +130,10 @@ impl Timing {
         }
         if self.track != track || self.lines != page.lines {
             let lines_at = if self.lines != page.lines { Some(now) } else { self.lines_at };
+            let reference = self.reference.take().filter(|(t, _)| t == track);
             *self = Timing { track: track.to_owned(), times: vec![None; page.lines.len()], lines: page.lines,
-                lines_at, ..Self::default() };
+                lines_at, reference, ..Self::default() };
+            self.rematch();
             changed = true;
         }
         if let Some(i) = page.current.filter(|i| *i < self.lines.len()) {
@@ -107,14 +147,24 @@ impl Timing {
                 changed = true;
             }
         }
-        changed.then(|| self.rows(duration))
+        if changed { self.emit(duration) } else { None }
     }
 
     fn rows(&self, duration: u64) -> Vec<Value> {
         let end = if duration > 0 { duration } else { 24 * 3600 * 1000 };
+        // LRCLIB's times when they match, otherwise the times Waves saw Spotify highlight.
+        let shifted: Vec<Option<u64>>;
+        let times = match &self.matched {
+            Some(m) => {
+                let shift = self.offset(m);
+                shifted = m.iter().map(|t| t.map(|t| (t as i64 + shift).max(0) as u64)).collect();
+                &shifted
+            }
+            None => &self.times,
+        };
         // Each known timestamp closes one gap. Advance through the known
         // times just once, including after a seek over many unseen lines.
-        let mut known = self.times.iter().enumerate()
+        let mut known = times.iter().enumerate()
             .filter_map(|(i, t)| t.map(|ms| (i + 1, ms)));
         let mut next = known.next();
         let (mut left, mut base) = (0, 0);
@@ -134,6 +184,46 @@ impl Timing {
         }
         out
     }
+}
+
+fn words(s: &str) -> Vec<String> {
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+// Lines match when most of their words do. Spotify and LRCLIB differ in punctuation,
+// spelling of ad-libs and sometimes a word or two.
+fn same_line(a: &[String], b: &[String]) -> bool {
+    if a.is_empty() || b.is_empty() { return false; }
+    if a == b { return true; }
+    let common = a.iter().filter(|w| b.contains(w)).count();
+    common * 10 >= a.len().max(b.len()) * 7
+}
+
+// Match Spotify's lines to LRCLIB's in order (longest common subsequence). Returns
+// LRCLIB's start time for each Spotify line it matched, or None when too few match to
+// trust it.
+pub fn align(lines: &[String], reference: &[(u64, String)]) -> Option<Vec<Option<u64>>> {
+    let a: Vec<Vec<String>> = lines.iter().map(|l| words(l)).collect();
+    let b: Vec<(u64, Vec<String>)> = reference.iter().map(|(t, l)| (*t, words(l))).filter(|(_, w)| !w.is_empty()).collect();
+    let (n, m) = (a.len(), b.len());
+    if n == 0 || m == 0 { return None; }
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if same_line(&a[i], &b[j].1) { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+        }
+    }
+    let mut out = vec![None; n];
+    let (mut i, mut j, mut hits) = (0, 0, 0usize);
+    while i < n && j < m {
+        if same_line(&a[i], &b[j].1) && dp[i][j] == dp[i + 1][j + 1] + 1 {
+            out[i] = Some(b[j].0);
+            hits += 1;
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] { i += 1 } else { j += 1 }
+    }
+    (hits >= 3 && hits * 10 >= n * 7).then_some(out)
 }
 
 // ---------- Worker thread: read Spotify's lyrics page ----------
@@ -470,4 +560,26 @@ fn playback_stress() {
     samples.sort_unstable();
     println!("WAVES PERF 256-line updates n={} p50={}us p95={}us", samples.len(),
         samples[samples.len()/2], samples[samples.len()*95/100]);
+}
+
+#[test]
+fn lrclib_times_line_up_with_spotify_lines() {
+    let lines: Vec<String> = ["It's such a shame", "That we weren't", "The same at all", "La, la-la-la-la", "(Oh yeah)"]
+        .iter().map(|s| s.to_string()).collect();
+    let reference: Vec<(u64, String)> = vec![(1000, "It's such a shame".into()), (2000, "".into()), (3000, "that we weren't".into()),
+        (4000, "the same at all!".into()), (5000, "La la la la la".into())];
+    let m = align(&lines, &reference).unwrap();
+    assert_eq!(m, [Some(1000), Some(3000), Some(4000), Some(5000), None]);
+    // Too little in common: don't trust it.
+    assert!(align(&lines, &[(1000, "something else".into())]).is_none());
+
+    let mut t = Timing::default();
+    let page = Page { lines: lines.clone(), current: Some(0) };
+    let rows = t.update("t1", page.clone(), 900, 9000, Instant::now()).unwrap();
+    assert_eq!(rows[0]["startMs"], 900);
+    let rows = t.set_reference("t1", &reference.iter().map(|(ms, s)| json!({"startMs": ms, "text": s})).collect::<Vec<_>>(), 9000).unwrap();
+    let starts: Vec<u64> = rows.iter().map(|r| r["startMs"].as_u64().unwrap()).collect();
+    assert_eq!(starts, [1000, 3000, 4000, 5000, 9000]);
+    // Following Spotify's highlight changes nothing while LRCLIB's times hold.
+    assert!(t.update("t1", Page { lines, current: Some(1) }, 3100, 9000, Instant::now()).is_none());
 }

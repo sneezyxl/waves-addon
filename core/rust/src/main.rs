@@ -80,6 +80,9 @@ struct Host {
     spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
     spotify_wanted: bool,
     spotify_lines: spotify_lyrics::Timing,
+    // The person allowed LRCLIB lookups (remembered by the page), and the track last asked.
+    lrclib_ok: bool,
+    lrclib_asked: Option<String>,
     spotify_status: &'static str,
     lyric_status: Option<String>,
     // Last known playback clock: position, playing, when it was received, duration.
@@ -344,6 +347,8 @@ fn main() {
         spotify_tx: None,
         spotify_wanted: false,
         spotify_lines: Default::default(),
+        lrclib_ok: false,
+        lrclib_asked: None,
         spotify_status: "waiting",
         lyric_status: None,
         clock: (0, false, Instant::now(), 0),
@@ -416,6 +421,8 @@ fn main() {
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
+                "lrclib:allow" => app.lrclib_ok = true,
+                "lrclib:deny" => { app.lrclib_ok = false; app.lrclib_asked = None; }
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
@@ -572,6 +579,16 @@ fn main() {
                             }
                             SyncUpdate::Keep => {}
                         }
+                        // With the person's permission, fetch LRCLIB's timed lines once per
+                        // song so lines start and end on time.
+                        if app.lrclib_ok && !smoke && app.spotify_lines.synced(&id) &&
+                            app.lrclib_asked.as_deref()!=Some(id.as_str()) {
+                            if let Some((_,path))=app.track.as_ref().filter(|t| t.0==id) {
+                                if lyric_tx.try_send((app.epoch,id.clone(),path.clone())).is_ok() {
+                                    app.lrclib_asked=Some(id.clone());
+                                }
+                            }
+                        }
                     }
                 }
                 spotify_lyrics::State::Off(why) => {
@@ -581,6 +598,16 @@ fn main() {
                     app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
             },
+            // While Spotify's own lyrics show, LRCLIB only supplies timing.
+            Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
+                app.spotify_wanted && app.spotify_lines.synced(&id) => {
+                app.lyric_status = Some(format!("{} ({} ms, timing only)", outcome.label(), ms));
+                if let Some(rows)=lines {
+                    if let Some(out)=app.spotify_lines.set_reference(&id,&rows,app.clock.3) {
+                        app.media(Output::Event(lyrics::event(&id,out)));
+                    }
+                }
+            }
             // Discard late results after closing the pane or restoring Spotify sync.
             Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
                 app.spotify_wanted && app.lyrics_on && !app.spotify_lines.synced(&id) &&
