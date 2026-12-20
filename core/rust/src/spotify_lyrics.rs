@@ -28,6 +28,8 @@ pub struct Page { pub lines: Vec<String>, pub current: Option<usize> }
 
 pub enum State { Lines(Page), Off(&'static str) }
 
+pub const MINIMIZED: &str = "Spotify is minimized. Showing LRCLIB lyrics.";
+
 // The person closed lyrics in Spotify. Spotify is the main source, so Waves closes its
 // lyrics pane too instead of falling back to LRCLIB.
 pub const CLOSED: &str = "Lyrics were closed in Spotify.";
@@ -279,7 +281,7 @@ fn step(reader: &mut Option<Reader>, client: &IUIAutomation, scanned: &mut Insta
     if reader.as_ref().is_some_and(|r| !r.spotify.alive()) { *reader = None; }
     if reader.is_none() { *reader = Spotify::find(client).and_then(Reader::new); }
     let Some(r) = reader.as_mut() else { return State::Off("Open Spotify Desktop for its lyrics.") };
-    if unsafe { IsIconic(r.spotify.hwnd.0) } != 0 { return State::Off("Spotify is minimized. Showing LRCLIB lyrics.") }
+    if unsafe { IsIconic(r.spotify.hwnd.0) } != 0 { return State::Off(MINIMIZED) }
     if r.content.is_none() || scanned.elapsed() >= RESCAN {
         *scanned = Instant::now();
         match open_lyrics(&r.spotify, proxy, may_open) {
