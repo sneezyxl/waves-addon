@@ -152,6 +152,9 @@ html[data-layout=art] main { padding:0; overflow:hidden }
 html[data-layout=art] #player > :not(header),
 html[data-layout=art] header > :not(img,#placeholder) { display:none !important }
 html[data-layout=art] header :is(img,#placeholder) { width:100%; border-radius:0; box-shadow:none }
+/* Some Spotify builds hand Windows the cover with a Spotify logo strip under the art (seen on
+   Windows 10). Covers are shown square, so keep the top: the album art only, on every system. */
+header img { object-position:50% 0 }
 html[data-layout=banner] .actions { display:flex }
 html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }
