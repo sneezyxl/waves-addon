@@ -38,3 +38,35 @@ With Waves visible and lyrics open, press **Ctrl+Alt+F9**. The existing notifica
 - **Connection failed**, **rate limited**, **HTTP** and **response limit reached** indicate request problems. **Invalid response or timing** indicates unreadable data.
 
 The shortcut is global while Waves runs. If Windows reports a shortcut conflict, the other controls still work.
+
+## Waves Dev for Windows
+
+On each developer PC, install PowerShell 7.4+ and GitHub CLI, then sign in once with
+`gh auth login` if needed. In a trusted checkout of main, run from the repository root:
+
+```powershell
+pwsh -NoProfile -File ./core/tools/WavesDev.ps1 -Install
+```
+
+This copies the launcher to %LOCALAPPDATA%\WavesDev and creates a **Waves Dev**
+desktop shortcut. Reinstall when the launcher itself changes. Quit the existing
+player first, especially after a benchmark. Use this shortcut instead of opening
+the portable ZIP. It checks at launch only. No service runs in the background.
+A first launch needs a successful Windows build containing the ready signal.
+
+The launcher trusts this repository's main workflow and GitHub account access.
+It looks through the latest 100 main commits and 100 main Windows runs, including
+automatic merge dispatches. It verifies the ZIP against GitHub's artifact SHA-256
+before extracting Waves.exe. This is a developer channel for unsigned code.
+It records commit, run, and executable hash in state.json. An unavailable update
+falls back to the cached version. Only a player that signals UI readiness within
+30 seconds becomes current. If an unconfirmed player stays open, quit it manually.
+
+To go back one working build and pause updates, quit Waves and run in PowerShell:
+
+```powershell
+pwsh -NoProfile -File "$env:LOCALAPPDATA\WavesDev\WavesDev.ps1" -Rollback
+```
+
+Replace `-Rollback` with `-Resume` to unpause or retry a failed build.
+Run `pwsh -File ./core/tools/test-waves-dev.ps1` for isolated launcher tests.
