@@ -235,26 +235,6 @@ pub fn radii(sides: Sides, glass: bool) -> [f64; 4] {
     [r(top, left), r(top, right), r(bottom, right), r(bottom, left)]
 }
 
-/// How long Waves takes to slide into its slot after it is let go.
-pub const GLIDE: Duration = Duration::from_millis(150);
-
-/// Critically damped spring step, normalized to land exactly at the deadline.
-pub fn glide(from: (i32, i32), to: (i32, i32), t: f64) -> (i32, i32) {
-    let t = t.clamp(0., 1.);
-    let spring = |x: f64| 1. - (1. + x) * (-x).exp();
-    let e = spring(t * 7.) / spring(7.);
-    let mix = |a: i32, b: i32| a + ((b - a) as f64 * e).round() as i32;
-    (mix(from.0, to.0), mix(from.1, to.1))
-}
-
-/// The same glide for a whole rectangle, so Waves can change size on the way to its slot
-/// (for example onto a smaller or differently scaled monitor) instead of jumping at the end.
-pub fn glide_rect(from: Rect, to: Rect, t: f64) -> Rect {
-    let (left, top) = glide((from.left, from.top), (to.left, to.top), t);
-    let (right, bottom) = glide((from.right, from.bottom), (to.right, to.bottom), t);
-    Rect { left, top, right, bottom }
-}
-
 // The page animates its outline for 180 ms. See host.css.
 const MORPH: Duration = Duration::from_millis(220);
 
@@ -496,20 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn rect_glide_shrinks_on_the_way() {
-        let from = Rect { left: 2000, top: 600, right: 3440, bottom: 696 };
-        let to = Rect { left: 0, top: 0, right: 1280, bottom: 64 };
-        assert_eq!(glide_rect(from, to, 0.), from);
-        assert_eq!(glide_rect(from, to, 1.), to);
-        let mut width = from.width();
-        for step in 0..=20 {
-            let r = glide_rect(from, to, step as f64 / 20.);
-            assert!(r.width() <= width && r.width() >= to.width());
-            width = r.width();
-        }
-    }
-
-    #[test]
     fn outline_hugs_the_dock() {
         let a = |h, v| Sides::of(&Anchor { monitor: (0, 0), h, v });
         assert_eq!(radii(a(Axis::End, Axis::End), false), [28., 0., 0., 0.]);
@@ -543,14 +509,6 @@ mod tests {
         assert!(d.script().contains("'corner',[0,0,28,0]"));
         assert!(d.set_preview(None));
         assert!(d.script().contains("'float',[8,8,8,8]"));
-        assert_eq!(glide((30, 20), (0, 0), 0.), (30, 20));
-        let mut previous = 0;
-        for step in 0..=100 {
-            let (x, y) = glide((0, 0), (1000, -1000), step as f64 / 100.);
-            assert!(x >= previous && x <= 1000 && y == -x);
-            previous = x;
-        }
-        assert_eq!(glide((30, 20), (0, 0), 1.), (0, 0));
     }
 
     #[test]

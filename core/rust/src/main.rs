@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod media;
+mod motion;
 mod audio;
 mod dock;
 mod lyrics;
@@ -46,7 +47,7 @@ enum Action {
 }
 
 // Waves sliding into its dock slot: from, to, when it started.
-type Glide = (dock::Rect, dock::Rect, Instant);
+type Glide = (motion::Motion, Instant);
 
 struct Host {
     view: Option<WebView>,
@@ -200,7 +201,8 @@ impl Host {
         self.dock.moving = true;
         self.auto = Some(spot.anchor);
         if self.dock.set_preview(Some(dock::Sides::of(&spot.anchor))) { self.reshape(); }
-        self.glide = Some((now, to, Instant::now()));
+        let m = motion::Motion::new(now, to, (0., 0.), motion::DOCK, work);
+        self.glide = Some((m, Instant::now()));
     }
 
     fn reshape(&self) {
@@ -569,18 +571,28 @@ fn main() {
             }
             Event::UserEvent(Action::Dock(native::Placement::Settled)) => {
                 let resized = std::mem::take(&mut app.layout.sizing);
-                let slot = app.dock.preview.filter(|s| s.any() && !resized)
-                    .and_then(|_| Some((native::work_area(&app.window)?.0, native::window_rect(&app.window)?)))
-                    .map(|(work, now)| {
+                // A throw picks its slot from where it would coast to, so a quick flick
+                // toward a corner docks there. A slow drop behaves as before.
+                let velocity = if resized || app.reduce_motion { (0., 0.) } else { native::release_velocity() };
+                let slot = (!resized && !native::alt_down())
+                    .then(|| Some((native::work_area(&app.window)?.0, native::window_rect(&app.window)?)))
+                    .flatten()
+                    .and_then(|(work, now)| {
+                        let reach = native::reach(&app.window);
+                        let ahead = motion::projected(now, velocity);
+                        let sides = dock::Sides::landing(ahead, work, reach);
+                        if !sides.any() { return None; }
                         // Dragged onto a smaller or more scaled monitor, the window can be
                         // bigger than this screen. Fit it first, then snap the fitted size.
-                        let fitted = app.layout.frame(app.window.scale_factor(), work, None, now);
-                        (now, dock::snap(fitted, work, native::reach(&app.window)))
+                        let fitted = app.layout.frame(app.window.scale_factor(), work, None, ahead);
+                        Some((now, dock::snap(fitted, work, reach), sides, work))
                     });
                 match slot {
-                    // Let go near a slot: slide into it, then dock.
-                    Some((now, to)) if to != now => {
-                        app.glide = Some((now, to, Instant::now()));
+                    // Let go near a slot, or thrown toward one: spring into it, then dock.
+                    Some((now, to, sides, work)) if to != now => {
+                        if app.dock.set_preview(Some(sides)) { app.reshape(); }
+                        let m = motion::Motion::new(now, to, velocity, motion::DOCK, work);
+                        app.glide = Some((m, Instant::now()));
                     }
                     _ => {
                         app.dock.moving = false;
@@ -625,13 +637,13 @@ fn main() {
         app.layout.save_due();
         if app.dock.morph_due() { native::shape(&app.window, app.dock.region); }
         let mut frame = None;
-        if let Some((from, to, start)) = app.glide {
-            let t = if app.reduce_motion { 1. } else { start.elapsed().as_secs_f64() / dock::GLIDE.as_secs_f64() };
-            let r = dock::glide_rect(from, to, t);
+        if let Some((m, start)) = app.glide {
+            let t = if app.reduce_motion { m.end } else { start.elapsed().as_secs_f64() };
+            let r = m.at(t);
             // Always set the size too: crossing monitors mid-glide, Windows rescales the
             // window for the new DPI, and this keeps the planned size instead.
             native::place_sized(&app.window, r.left, r.top, r.width(), r.height());
-            if t >= 1. {
+            if m.done(t) {
                 app.glide = None;
                 app.dock.moving = false;
                 app.dock.preview = None;
@@ -649,7 +661,7 @@ fn main() {
             }
         }
         if let Some((_, start)) = app.layout.spring {
-            if start.elapsed() >= dock::GLIDE || app.reduce_motion || app.dock.moving {
+            if start.elapsed().as_secs_f64() >= motion::LONGEST || app.reduce_motion || app.dock.moving {
                 app.layout.spring = None;
             } else {
                 frame = Some(Instant::now() + Duration::from_millis(16));
