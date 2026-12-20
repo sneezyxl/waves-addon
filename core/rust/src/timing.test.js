@@ -65,3 +65,59 @@ if (process.argv[2]) {
   console.log({lines:run.lines.length,total,recorded:run.words.filter(w=>w.litMs!=null).length,
     scheduled:starts,simulated60Hz:sampled,adjustedBoundaries:shifted})
 }
+
+// Run the actual recorder and event handlers without Spotify or a WebView.
+function recorder() {
+  const messages = [], notices = []
+  const ctx = {
+    window:{}, current:{...track,trackId:'a',durationMs:140858},
+    anchor:{positionMs:0,playing:false,at:0}, performance:{now:()=>0},
+    benchButton:{setAttribute(){},removeAttribute(){}}, appearance:{hidden:true},
+    lyrics:{hidden:false,replaceChildren(){}}, panel:{removeAttribute(){},toggleAttribute(){}},
+    waiting:{}, library:{hidden:true}, idle:false, get:()=>({onchange(){}}),
+    document:{documentElement:{style:{setProperty(){}}}}, spotifyState:'on',
+    MutationObserver:class {observe(){} disconnect(){}}, activeSchedule:null,
+    displayed:[], replay:null, WavesTiming:T, notify:t=>notices.push(t),
+    send:m=>messages.push(m), stopClock:()=>{ctx.anchor=null}, loadLines(){},
+    receive(){}, fitTitles(){}, updateClock(){}, remember(){}, recordRevision(){}
+  }
+  require('node:vm').runInNewContext(host.slice(host.indexOf('  let bench = null'),host.indexOf('  // Search runs'))+
+    host.slice(host.indexOf('  window.deliver ='),host.indexOf('  // Title, artist or album')),ctx)
+  ctx.benchButton.onclick()
+  const deliver = (type,payload)=>ctx.window.deliver({type,payload})
+  return {
+    track:(changes={})=>deliver('track_updated',{...ctx.current,trackId:'b',durationMs:140000,...changes}),
+    tick:positionMs=>deliver('timeline_tick',{trackId:ctx.current.trackId,playing:true,positionMs}),
+    batch:()=>ctx.window.benchFrames({frames:[[-40,-50,2,[]]],ago:0}),
+    stop:()=>ctx.benchButton.onclick(), messages, notices,
+    saves:()=>messages.filter(m=>m.startsWith('bench:save:')).map(m=>JSON.parse(m.slice(11)))
+  }
+}
+{
+  const r = recorder()
+  r.track()
+  assert(!r.messages.includes('bench:off'), 'Recorder disarmed on duration correction: '+r.notices.join(', '))
+  r.tick(500)
+  r.batch()
+  r.tick(139500)
+  r.tick(0)
+  assert.equal(r.saves().length,1)
+  assert.equal(r.saves()[0].frames.length,1)
+  assert.equal(r.saves()[0].stopReason,'repeat')
+}
+{
+  const r = recorder()
+  r.track({title:'Other song'})
+  assert.equal(r.saves()[0].stopReason,'track-change')
+  assert.equal(r.saves()[0].frames.length,0)
+}
+for(const reason of ['manual','ended']) {
+  const r = recorder()
+  r.tick(500)
+  r.batch()
+  if (reason==='manual') r.stop()
+  else r.tick(140858)
+  assert.equal(r.saves()[0].stopReason,reason)
+  assert.equal(r.saves()[0].frames.length,1)
+}
+console.log('Recorder lifecycle checks passed')
