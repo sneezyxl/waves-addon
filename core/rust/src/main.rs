@@ -58,6 +58,8 @@ struct Host {
     ready: bool,
     hidden: bool,
     locked: bool,
+    // While click-through is on: the tile under the pointer takes the mouse for now.
+    reachable: bool,
     connected: bool,
     idle: Option<Instant>,
     track: Option<(String,String)>,
@@ -321,6 +323,7 @@ fn main() {
         ready: false,
         hidden: false,
         locked: false,
+        reachable: false,
         connected: false,
         idle: None,
         track: None,
@@ -570,6 +573,7 @@ fn main() {
             Event::UserEvent(Action::ClickThrough) if app.view.is_some() => {
                 if app.window.set_ignore_cursor_events(!app.locked).is_ok() {
                     app.locked = !app.locked;
+                    app.reachable = false;
                     app.script(if app.locked { "notify('Click-through on · Ctrl+Alt+W to unlock')" }
                         else { "notify('Click-through off')" });
                 }
@@ -682,6 +686,22 @@ fn main() {
                 frame = Some(Instant::now() + Duration::from_millis(16));
             }
             app.fit_screen();
+        }
+        // Click-through stays on for everything except the artwork tile under the pointer: with
+        // the pointer on the tile it takes the mouse for gestures, and clicks anywhere else keep
+        // going to the app behind. Checked every 60 ms only while both are true.
+        if app.locked && app.view.is_some() {
+            let tile = app.layout.artwork_only;
+            let over = tile && native::cursor_over(&app.window);
+            // Never turn click-through back on mid-gesture.
+            let want = over || (app.reachable && native::left_button_down());
+            if want != app.reachable && app.window.set_ignore_cursor_events(!want).is_ok() {
+                app.reachable = want;
+            }
+            if tile {
+                let next = Instant::now() + Duration::from_millis(60);
+                frame = Some(frame.map_or(next, |f| f.min(next)));
+            }
         }
         let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at, frame].into_iter().flatten().min();
         *flow = wake.map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
