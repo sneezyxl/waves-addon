@@ -368,12 +368,13 @@
   const tabs = {browse:get('#browse'), liked:get('#liked'), lists:get('#lists')}
   const titles = {browse:'Browse', liked:'Liked Songs', lists:'Playlists'}
   let shelf = null
-  // List or grid follows Waves' size: a list when narrow, tiles once it's wide. The button
+  // List or grid follows Waves' size: a list when narrow, tiles once it's wide (Browse is always tiles). The button
   // overrides that; picking what the size would pick anyway goes back to automatic.
   const look = get('#shelfLook')
   let manual = null
   try { manual = localStorage.getItem('wavesShelfLook') } catch {}
-  const autoLook = () => document.documentElement.dataset.layout === 'wide' ? 'grid' : 'list'
+  // Browse categories are short names, so they're tiles at every size.
+  const autoLook = () => shelf?.view === 'browse' || document.documentElement.dataset.layout === 'wide' ? 'grid' : 'list'
   const effective = () => manual || autoLook()
   function paintLook() {
     const now = effective()
@@ -402,6 +403,7 @@
     shelf = {view, done:false, loading:true, count:0}
     results.dataset.shelf = view
     look.hidden = false
+    paintLook()
     results.scrollTop = 0
     status('Loading ' + (view === 'genre' ? genre.name : titles[view]) + '…')
     send('shelf:' + (view === 'genre' ? 'genre:' + genre.id : view))
