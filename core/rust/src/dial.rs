@@ -252,33 +252,30 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-selec
   transform:scale(.6);opacity:0;transition:transform .16s cubic-bezier(.3,1.4,.5,1),opacity .12s,background .1s,color .1s,scale .09s ease-out}
 #ring.open .item{transform:scale(1);opacity:1}
 .item{scale:var(--mag,1)}
+.item svg{width:22px;height:22px;fill:currentColor;display:block}
 .item.on{background:#1ed760;color:#000;border-color:#1ed760}
 /* While one is lit the others step back, so the ring stays quiet. */
 #ring.open.picking .item:not(.on){opacity:.45}
-#aim{position:absolute;inset:0;overflow:visible;pointer-events:none;opacity:0;transition:opacity .12s}
-#aim.on{opacity:1}
-#aim line{stroke:url(#fade);stroke-width:3;stroke-linecap:round}
-#aim circle{fill:#fff}
-#aim.lit circle{fill:#1ed760}
+
 .label{position:absolute;padding:3px 8px;border-radius:999px;background:rgba(18,18,18,.92);color:#fff;
   white-space:nowrap;opacity:0;transition:opacity .1s;pointer-events:none}
 .label.on{opacity:1}
 #ring.closing .item:not(.on){opacity:0;transform:scale(.7)}
 #ring.closing .item.on{scale:1.35;opacity:0;transition:scale .18s,opacity .18s ease-in}
-#ring.closing~#aim{opacity:0}
-@media (prefers-reduced-motion:reduce){.item,.label,#aim,#ring.closing .item.on{transition:none}}
-</style></head><body><div id="ring"></div>
-<svg id="aim"><defs><linearGradient id="fade" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff" stop-opacity="0"/>
-<stop offset="1" stop-color="#fff" stop-opacity=".85"/></linearGradient></defs><line/><circle r="4"/></svg><script>
-const ring=document.getElementById('ring'),aim=document.getElementById('aim'),line=aim.querySelector('line'),dot=aim.querySelector('circle'),fade=document.getElementById('fade');
+@media (prefers-reduced-motion:reduce){.item,.label,#ring.closing .item.on{transition:none}}
+</style></head><body><div id="ring"></div><script>
+const ring=document.getElementById('ring'),NS='http://www.w3.org/2000/svg';
 let items=[],labels=[],setup=null,lit=-1;
 function dialOpen(s){
   const k=1/devicePixelRatio,size=s.item*k,[cx,cy]=s.center;
-  setup=s;lit=-1;aim.setAttribute('class','');
+  setup=s;lit=-1;
   ring.className='';ring.textContent='';items=[];labels=[];
   s.items.forEach((it,i)=>{
     const a=s.angles[i]*Math.PI/180,x=(cx+s.radius*Math.sin(a))*k,y=(cy-s.radius*Math.cos(a))*k;
-    const b=document.createElement('div');b.className='item';b.textContent=String(it.icon||'');
+    // Every icon is the same size: one path on a 24 px grid, drawn solid.
+    const b=document.createElement('div');b.className='item';
+    const svg=document.createElementNS(NS,'svg'),path=document.createElementNS(NS,'path');
+    svg.setAttribute('viewBox','0 0 24 24');path.setAttribute('d',String(it.icon||''));svg.append(path);b.append(svg);
     Object.assign(b.style,{left:(x-size/2)+'px',top:(y-size/2)+'px',width:size+'px',height:size+'px',transitionDelay:(i*18)+'ms'});
     // The label sits just outside the action on the same line, its near edge toward the tile.
     const far=(s.radius+s.item*0.72)*k,l=document.createElement('div');l.className='label';l.textContent=String(it.label||'');
@@ -288,15 +285,11 @@ function dialOpen(s){
   });
   requestAnimationFrame(()=>requestAnimationFrame(()=>{ring.className='open';items.forEach(b=>b.style.transitionDelay='0ms')}));
 }
-// The guide line: from the tile toward the pointer, reaching out further than the hand moves,
-// and stopping short of the ring. The actions nearest its direction grow a little.
+// The actions nearest the swipe's direction grow a little.
 function dialAim(dx,dy){
   if(!setup)return;
-  const k=1/devicePixelRatio,[cx,cy]=setup.center.map(v=>v*k),d=Math.hypot(dx,dy)*k;
-  if(d<2){aim.setAttribute('class','');items.forEach(b=>b.style.setProperty('--mag',1));return}
-  const reach=Math.min(d*2.4,(setup.radius-setup.item*0.62)*k),ux=dx*k/d,uy=dy*k/d,x=cx+ux*reach,y=cy+uy*reach;
-  for(const [el,v] of [[line,{x1:cx,y1:cy,x2:x,y2:y}],[fade,{x1:cx,y1:cy,x2:x,y2:y}],[dot,{cx:x,cy:y}]])for(const n in v)el.setAttribute(n,v[n]);
-  aim.setAttribute('class',lit>=0?'on lit':'on');
+  const k=1/devicePixelRatio,d=Math.hypot(dx,dy)*k;
+  if(d<2){items.forEach(b=>b.style.setProperty('--mag',1));return}
   const a=(Math.atan2(dx,-dy)*180/Math.PI+360)%360,strength=Math.min(1,d/(setup.item*k*0.6));
   items.forEach((b,i)=>{
     const g=Math.abs(((a-setup.angles[i])%360+540)%360-180),near=Math.max(0,1-g/55)*strength;
@@ -306,9 +299,9 @@ function dialAim(dx,dy){
 function dialPick(i){
   lit=i;
   items.forEach((b,j)=>b.classList.toggle('on',j===i));labels.forEach((l,j)=>l.classList.toggle('on',j===i));
-  ring.classList.toggle('picking',i>=0);aim.classList.toggle('lit',i>=0);
+  ring.classList.toggle('picking',i>=0);
 }
-function dialClose(i){dialPick(i);ring.className='closing'+(i>=0?' picking':'');aim.setAttribute('class','')}
+function dialClose(i){dialPick(i);ring.className='closing'+(i>=0?' picking':'')}
 window.ipc.postMessage('ready');
 </script></body></html>"##;
 }

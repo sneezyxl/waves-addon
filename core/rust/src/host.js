@@ -144,12 +144,17 @@
   // takes the dial; idle mode opens the player on hover instead.
   // The actions, clockwise from the top. Add, remove or reorder entries here: the ring makes room
   // for any number (up to 12), and with no screen edge in the way the first sits straight up.
+  // icon: an SVG path on a 24 px grid (solid), or a function giving one when the dial opens. The
+  // play, next and previous icons are the player's own, so the dial matches its buttons and
+  // play/pause shows what pressing it will do now.
+  const playerIcon = (selector, fallback = 'M7 4v16l13-8z') => () => get(selector + ' path')?.getAttribute('d') || fallback
   const dialActions = [
-    {id: 'play', icon: '⏯', label: 'Play/pause', run: () => get('#play').click()},
-    {id: 'next', icon: '⏭', label: 'Next', run: () => get('#next').click()},
+    {id: 'play', icon: playerIcon('#play'), label: 'Play/pause', run: () => get('#play').click()},
+    {id: 'next', icon: playerIcon('#next'), label: 'Next', run: () => get('#next').click()},
     // Spotify Desktop's own like button for this song (core like.rs); never un-likes.
-    {id: 'like', icon: '♡', label: 'Like', run: () => current ? send('like:' + current.title) : notify('Nothing playing')},
-    {id: 'prev', icon: '⏮', label: 'Previous', run: () => get('#prev').click()},
+    {id: 'like', icon: 'M12 21.4 10.6 20C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.6 11.5z',
+      label: 'Like', run: () => current ? send('like:' + current.title) : notify('Nothing playing')},
+    {id: 'prev', icon: playerIcon('#prev'), label: 'Previous', run: () => get('#prev').click()},
   ]
   const HOLD = 350, SWIPE = 24
   let hold, armed = false, picked = -1
@@ -175,8 +180,7 @@
       gap(a, list[held]) <= Math.max(spacing / 2, 25) + STICK) return held
     return gap(a, list[best]) <= Math.max(spacing / 2, 25) ? best : -1
   }
-  // The dial draws a guide line toward the pointer and magnifies what it points at. Moves are
-  // sent at most once a frame.
+  // The dial magnifies what the swipe points at. Moves are sent at most once a frame.
   let aim = null, aimFrame = 0
   function sendAim(dx, dy) {
     aim = [dx, dy]
@@ -205,7 +209,7 @@
     const r = get('header').getBoundingClientRect(), k = devicePixelRatio
     send('dial:open:' + JSON.stringify({
       tile: [r.left * k, r.top * k, r.width * k, r.height * k],
-      items: dialActions.map(({icon, label}) => ({icon, label})),
+      items: dialActions.map(({icon, label}) => ({icon: typeof icon === 'function' ? icon() : icon, label})),
     }))
   }
   function disarm(chosen = -1) {
