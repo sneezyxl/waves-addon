@@ -136,7 +136,8 @@ html[data-layout=banner] .actions { display:flex }
 html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }
 html[data-layout=banner] nav #play { width:40px; height:40px }
-html[data-layout=banner] #player > input { position:absolute; left:0; right:0; bottom:-12px; margin:0; height:8px }
+/* The timeline runs along the bottom of the banner, inside its padding (host.js measures it). */
+html[data-layout=banner] #player > input { position:absolute; left:0; right:0; bottom:-9px; margin:0; height:8px }
 
 /* Banner ticker: the text and a copy run left without stopping (host.js fitTitles). */
 html[data-layout=banner] header section > .ticker { text-overflow:clip;
