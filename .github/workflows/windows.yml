@@ -67,3 +67,52 @@ jobs:
             --title "Waves $TAG for Windows" \
             --notes "Download **Waves-Windows-x64.zip** below. Extract the ZIP and open **Waves.exe**. This is an unsigned Windows x64 preview. Spotify Desktop and Microsoft Edge WebView2 are required. See the included README for controls, optional LRCLIB requests, and limitations." \
             --generate-notes
+
+  dev:
+    name: Refresh the Waves Dev prerelease
+    needs: portable
+    # Every successful main build, except tagged public releases. In-app updates read this.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: waves-dev-channel
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish this run's player as Waves-Dev.exe with build.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          gh run download "$GITHUB_RUN_ID" --repo "$repo" --name Waves-Rust-Windows-x64 --dir portable
+          # Never move the channel backwards when an older run finishes late.
+          if gh release view dev --repo "$repo" > /dev/null 2>&1; then
+            if gh release download dev --repo "$repo" --pattern build.json --dir old 2>/dev/null; then
+              old=$(jq -r .commit old/build.json)
+              if [[ "$old" =~ ^[0-9a-f]{40}$ ]]; then
+                status=$(gh api "repos/$repo/compare/$old...$GITHUB_SHA" --jq .status)
+                if [[ "$status" != ahead ]]; then
+                  echo "Waves Dev already has $old ($status). Leaving it."
+                  exit 0
+                fi
+              fi
+            fi
+          else
+            gh release create dev --repo "$repo" --target "$GITHUB_SHA" --prerelease \
+              --title "Waves Dev (newest main build)" \
+              --notes "Download **Waves-Dev.exe** below and open it. It checks this page and offers **Restart** inside Waves when a newer main build is ready. Unsigned developer build, replaced after every merge. For the stable preview, use the latest numbered release."
+          fi
+          time=$(gh api "repos/$repo/commits/$GITHUB_SHA" --jq .commit.committer.date)
+          cp portable/Waves.exe Waves-Dev.exe
+          jq -n --arg commit "$GITHUB_SHA" --argjson time "$(date -d "$time" +%s)" --argjson run "$GITHUB_RUN_ID" \
+            --arg sha256 "$(sha256sum Waves-Dev.exe | cut -d' ' -f1)" --argjson size "$(stat -c %s Waves-Dev.exe)" \
+            '{commit:$commit,time:$time,run:$run,sha256:$sha256,size:$size}' > build.json
+          cat build.json
+          # The player first, then build.json, so a reader never trusts a hash for a file not yet there.
+          gh release upload dev Waves-Dev.exe --repo "$repo" --clobber
+          gh release upload dev build.json --repo "$repo" --clobber
+          gh api --method PATCH "repos/$repo/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true > /dev/null
