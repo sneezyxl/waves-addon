@@ -25,3 +25,11 @@ The preview does not include an AI DJ or Discord integration.
 ## Memory
 
 The renderer holds the current cover. Waves accepts up to 2 MiB of PNG/JPEG data per cover, skips unchanged covers and retries missing art after 15 seconds. Pausing keeps the card visible and suppresses identical ticks. Manual hide releases the renderer and stops periodic media reads. Media shortcuts still work. After a connected session disappears for ten seconds the renderer unloads if the restore shortcut is available. Waves checks every three seconds for a new track and restores the card unless manually hidden.
+
+## Adaptive window
+
+Waves fits the current Windows work area and keeps its preferred size when a smaller monitor or the taskbar limits it. Docked edges stay fixed when a panel expands. Docking uses a short damped spring and respects reduced motion.
+
+Volume, search and appearance temporarily borrow space from lyrics. Done or Escape returns from appearance to the previous panel. Closing the microphone explicitly keeps lyrics off. Restoring an open pane never grants permission to contact LRCLIB.
+
+After 12 seconds paused, the unattended player dims to 68% of its normal opacity. Hover, keyboard focus, playback or opening a panel brings it back. Reduced motion disables dimming. Trusted app spots remember panel height as well as position, width and lyric visibility. Track changes during a move do not teach a new position.

@@ -113,15 +113,21 @@
   placeholder.setAttribute('aria-hidden','true')
   placeholder.textContent = '♫'
   cover.after(placeholder)
-  // active: the person turned lyrics on and agreed to LRCLIB lookups. It survives songs,
-  // other panels, hides and reconnects. Only closing lyrics with its own button clears it.
+  // The pane can be wanted even when Spotify supplies every line and
+  // the person has never granted permission to contact LRCLIB.
   let current = null, requested = false, active = false, automatic = false
+  let lyricsWanted = false, beforeSettings = null
+  function temporarily(fn) {
+    const prior = automatic
+    automatic = true
+    try { fn() } finally { automatic = prior }
+  }
   let spotifyState = 'idle'
   let anchor = null, timer
   function stopClock() { clearInterval(timer); anchor = null }
   function updateClock() {
     clearInterval(timer)
-    if (!lyrics.hidden && anchor?.playing && appearance.hidden) {
+    if (!lyrics.hidden && anchor?.playing && appearance.hidden && document.documentElement.dataset.layout !== 'banner') {
       timer = setInterval(() => {
         const positionMs = Math.min(current.durationMs, Math.round(anchor.positionMs + performance.now() - anchor.at))
         receive({type:'timeline_tick',payload:{trackId:current.trackId,playing:true,positionMs}})
@@ -212,19 +218,17 @@
   get('#liked').onclick = () => send('spotify:liked')
   get('#lists').onclick = () => send('spotify:library')
   function closeExtras(except) {
-    automatic = true
-    try {
+    temporarily(() => {
       for (const [button,box] of [[save,library],[speaker,sound],[expand,lyrics]]) {
         if (button !== except && !box.hidden) button.click()
       }
-    } finally { automatic = false }
+    })
   }
   // Bring lyrics back once nothing else needs their space.
   function restoreLyrics() {
-    if (!active || !current || !lyrics.hidden || !appearance.hidden || panel.hidden ||
+    if (!lyricsWanted || !current || !lyrics.hidden || !appearance.hidden || panel.hidden ||
         !library.hidden || !sound.hidden) return
-    automatic = true
-    try { expand.click() } finally { automatic = false }
+    temporarily(() => expand.click())
   }
   save.onclick = () => {
     if (library.hidden) closeExtras(save)
@@ -239,12 +243,20 @@
       if (!automatic) restoreLyrics()
     }
   }
-  settings.addEventListener('click', () => {
-    if (!appearance.hidden) closeExtras()
-    else restoreLyrics()
-  })
-  // Settings replaces the player, so close volume, search and lyrics however it opens.
-  new MutationObserver(() => { if (!appearance.hidden) closeExtras() })
+  // Settings can interrupt an already open volume or search panel.
+  // Returning through Done or Escape restores that panel before lyrics.
+  function onAppearance() {
+    if (!appearance.hidden) {
+      if (!beforeSettings) beforeSettings = !sound.hidden ? speaker : !library.hidden ? save : null
+      closeExtras()
+    } else {
+      const prior = beforeSettings
+      beforeSettings = null
+      if (prior && current && !panel.hidden) prior.click()
+      else restoreLyrics()
+    }
+  }
+  new MutationObserver(onAppearance)
     .observe(appearance, {attributes:true, attributeFilter:['hidden']})
   // Spotify Desktop owns the volume. Read it when the panel opens and while it stays open,
   // so changes made in Spotify show up here too.
@@ -262,7 +274,10 @@
     } else if (!automatic) restoreLyrics()
   }
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && appearance.hidden) closeExtras()
+    if (e.key !== 'Escape' || !appearance.hidden || appearance.contains(e.target)) return
+    if (!sound.hidden) speaker.click()
+    else if (!library.hidden) save.click()
+    else if (!lyrics.hidden) expand.click()
   })
   level.ariaLabel = 'Spotify volume'
   const mute = get('#mute')
@@ -391,8 +406,12 @@
   cover.addEventListener('load', () => queueMicrotask(() => get('#scene').onchange()))
   cover.addEventListener('error', () => get('#scene').onchange())
   expand.addEventListener('click', () => {
+    if (!automatic) {
+      lyricsWanted = !lyrics.hidden
+      send(lyricsWanted ? 'pane:on' : 'pane:off')
+      if (!lyricsWanted) { active = false; send('lyrics:off') }
+    }
     if (!lyrics.hidden) { closeExtras(expand); loadLines() }
-    else if (!automatic) { active = false; send('lyrics:off') }
     updateClock()
   })
   // Called by core when the person drags the window taller while lyrics are closed.
@@ -400,7 +419,11 @@
     if (lyrics.hidden && !panel.hidden && appearance.hidden && current) expand.click()
   }
   // Called by the host after the page is rebuilt (hide and restore, reconnect).
-  window.resumeLyrics = () => { active = true; restoreLyrics() }
+  window.resumeLyrics = consent => {
+    active = consent === true
+    lyricsWanted = true
+    restoreLyrics()
+  }
   // makePlayer retains the supplied array. Spotify reissues the same text with
   // revised times at every highlight. Reuse the rows so the player's normal
   // timeline path can smoothly center the next line without resetting scroll.
@@ -422,6 +445,7 @@
   }
   window.deliver = event => {
     if (!event) {
+      beforeSettings = null
       closeExtras()
       clearInterval(poll)
       stopClock()
@@ -438,11 +462,12 @@
     const p = event.payload
     const changed = event.type === 'track_updated' && current?.trackId !== p.trackId
     if (changed) {
+      panel.removeAttribute('data-paused')
       stopClock()
       current = p
       displayed = []
       requested = false
-      if (!library.hidden) save.click()
+      if (!library.hidden) temporarily(() => save.click())
     }
     if (event.type === 'lyrics_updated') return showLines(event)
     if (event.type === 'timeline_tick' && p.trackId !== current?.trackId) return
@@ -455,6 +480,7 @@
       else loadLines()
     }
     if (event.type === 'timeline_tick') {
+      panel.toggleAttribute('data-paused', !p.playing)
       anchor = {...p,at:performance.now()}
       updateClock()
     }
@@ -464,7 +490,15 @@
   // Title, artist or album text that does not fit glides across once to show the rest,
   // rests, and glides back. It follows the window width, so text that fits stays still.
   const titleBox = get('header section')
-  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+  const motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const reduced = () => motion.matches || !get('#smooth').checked
+  const reportMotion = () => {
+    document.documentElement.toggleAttribute('data-still', reduced())
+    send(reduced() ? 'motion:reduce' : 'motion:normal')
+  }
+  motion.addEventListener('change', reportMotion)
+  get('#smooth').addEventListener('input', reportMotion)
+  reportMotion()
   // In the banner, text that does not fit runs past like a news ticker instead: a second copy
   // follows the first, so the loop never shows a gap.
   const TICKER_GAP = 40
@@ -514,7 +548,7 @@
   // spotifyState: idle (pane closed), waiting (asked Spotify), on, off (use LRCLIB).
   let spotifySent = false, fallback
   function wantSpotify() {
-    const want = !lyrics.hidden && !panel.hidden
+    const want = !lyrics.hidden && !panel.hidden && document.documentElement.dataset.layout !== 'banner'
     if (want === spotifySent) return
     spotifySent = want
     clearTimeout(fallback)
@@ -554,11 +588,13 @@
     closing = true
     lyrics.animate([{opacity: 1, transform: 'none'}, {opacity: 0, transform: 'translateY(6px)'}],
       {duration: 180, easing: 'ease-in', fill: 'forwards'}).finished.then(a => {
-      try { expand.click() } finally { closing = false }
+      try { if (!lyrics.hidden) expand.click() } finally { closing = false }
       for (const anim of lyrics.getAnimations()) anim.cancel()
     })
   }, true)
   new MutationObserver(wantSpotify).observe(panel, {attributes: true, attributeFilter: ['hidden'], subtree: true})
+  new MutationObserver(() => { wantSpotify(); updateClock() })
+    .observe(document.documentElement, {attributes:true, attributeFilter:['data-layout']})
   wantSpotify()
   // Glass asks Windows to blur what is behind the window. The theme's own tint sits on top.
   let backdrop
@@ -582,7 +618,9 @@
   }
   // Core restores lyrics open or closed as part of an app's remembered spot.
   window.setLyrics = on => {
-    if (lyrics.hidden === on && appearance.hidden && !panel.hidden) expand.click()
+    lyricsWanted = on
+    if (on) restoreLyrics()
+    else if (!lyrics.hidden) temporarily(() => expand.click())
   }
 
   // Waves has slid into its dock slot: a short press-and-release, like a piece clicking in.

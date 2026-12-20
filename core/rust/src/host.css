@@ -140,3 +140,17 @@ header section > .ticker:hover > .scroll { animation-play-state:paused }
 
 /* The settle pulse after docking scales toward the docked corner or edge. */
 main, #waiting { transform-origin:var(--waves-origin,center) }
+
+/* Only the unattended, paused player recedes. Input, playback and panels
+   cancel the delay. Keep focus targets and the user's opacity setting intact. */
+body { overflow:auto; scrollbar-width:none }
+main { transition:border-radius .18s ease-out, opacity .12s ease-out }
+main[data-paused]:not(:hover):not(:has(:focus-visible)):not(:has(:is(#appearance,#sound,#library,#lyrics):not([hidden]))) {
+  opacity:.68;
+  transition: border-radius .18s ease-out, opacity .45s ease-out 12s;
+}
+html[data-still] :is(main, #waiting) { transition:none !important; opacity:1 !important }
+html[data-still] #lyrics:not([hidden]) { animation:none }
+@media (prefers-reduced-motion: reduce) {
+  main, #waiting, main[data-paused] { transition:none !important; opacity:1 !important }
+}

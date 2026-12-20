@@ -105,6 +105,12 @@ pub fn window_rect(window: &Window) -> Option<Rect> {
     }
 }
 
+pub fn place_sized(window: &Window, x: i32, y: i32, width: i32, height: i32) {
+    if let Some(h) = hwnd(window) {
+        unsafe { SetWindowPos(h, null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE); }
+    }
+}
+
 pub fn move_to(window: &Window, x: i32, y: i32) {
     if let Some(h) = hwnd(window) {
         unsafe { SetWindowPos(h, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }

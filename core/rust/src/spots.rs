@@ -17,6 +17,7 @@ const MAX_APPS: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub width: f64,
+    pub extra: f64,
     pub lyrics: bool,
 }
 
@@ -62,6 +63,7 @@ impl Spots {
             spot.songs = 0;
         }
         spot.look = look;
+        self.trim();
         self.save();
     }
 
@@ -154,6 +156,7 @@ fn to_json(apps: &BTreeMap<String, Spot>) -> String {
                 "v": axis_json(a.v),
                 "songs": s.songs,
                 "width": s.look.width.round(),
+                "lyricsExtra": s.look.extra.round(),
                 "lyrics": s.look.lyrics,
             });
             (app.clone(), v)
@@ -173,7 +176,9 @@ fn parse(text: &str) -> BTreeMap<String, Spot> {
             let anchor = Anchor { monitor: (coord(0)?, coord(1)?), h: axis_parse(&v["h"])?, v: axis_parse(&v["v"])? };
             let songs = v["songs"].as_u64().map_or(0, |n| n.min(u32::MAX as u64) as u32);
             let width = v["width"].as_f64().filter(|w| w.is_finite() && *w > 0.).unwrap_or(390.);
-            let look = Look { width, lyrics: v["lyrics"].as_bool().unwrap_or(false) };
+            let extra = v["lyricsExtra"].as_f64().unwrap_or(0.)
+                .clamp(crate::size::MIN_EXTRA, crate::size::MAX_EXTRA);
+            let look = Look { width, extra, lyrics: v["lyrics"].as_bool().unwrap_or(false) };
             Some((app, Spot { anchor, songs, look }))
         })
         .take(MAX_APPS)
@@ -186,8 +191,8 @@ mod tests {
 
     const BR: Anchor = Anchor { monitor: (0, 0), h: Axis::End, v: Axis::End };
     const TL: Anchor = Anchor { monitor: (0, 0), h: Axis::Start, v: Axis::Start };
-    const CARD: Look = Look { width: 390., lyrics: false };
-    const WIDE: Look = Look { width: 900., lyrics: true };
+    const CARD: Look = Look { width: 390., extra: 0., lyrics: false };
+    const WIDE: Look = Look { width: 620., extra: 160., lyrics: true };
 
     #[test]
     fn two_albums_in_one_spot_make_it_stick() {
@@ -217,6 +222,20 @@ mod tests {
         // A song while Waves sits somewhere else also starts over there.
         s.played("chrome.exe", BR, CARD);
         assert_eq!(s.get("chrome.exe").unwrap(), &Spot { anchor: BR, songs: 1, look: CARD });
+    }
+
+    #[test]
+    fn remember_panel_height_and_read_old_preferences() {
+        let mut s = Spots::default();
+        s.moved("one", TL, WIDE);
+        s.moved("two", BR, CARD);
+        let saved = to_json(&s.apps);
+        assert_eq!(parse(&saved)["one"].look, WIDE);
+        let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        old["one"].as_object_mut().unwrap().remove("lyricsExtra");
+        assert_eq!(parse(&old.to_string())["one"].look.extra, 0.);
+        for i in 0..100 { s.moved(&i.to_string(), BR, CARD); }
+        assert_eq!(s.apps.len(), MAX_APPS);
     }
 
     #[test]

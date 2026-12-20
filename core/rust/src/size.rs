@@ -75,10 +75,11 @@ pub fn edge(name: &str) -> Option<ResizeDirection> {
 }
 
 pub struct Layout {
-    chosen: Chosen,
+    pub chosen: Chosen,
     // Content height in CSS px and whether the lyrics pane can take extra height.
     natural: f64,
-    grow: bool,
+    pub grow: bool,
+    pub spring: Option<(i32, Instant)>,
     zoom: f64,
     persist: bool,
     // Set when the page starts an edge drag, cleared when the button is released.
@@ -94,7 +95,17 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, zoom: 1., persist, sizing: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, spring: None, zoom: 1., persist, sizing: false, asked: false, save_at: None }
+    }
+
+    // Keep the preferred logical dimensions intact when a monitor temporarily
+    // limits the physical window. A panel change is not a resize preference.
+    fn target(&self, scale: f64, work: (u32, u32)) -> PhysicalSize<u32> {
+        let factor = scale * self.zoom;
+        PhysicalSize::new(
+            ((self.chosen.width * factor).round() as u32).clamp(1, work.0.max(1)),
+            ((self.height() * factor).ceil() as u32).clamp(1, work.1.max(1)),
+        )
     }
 
     fn height(&self) -> f64 {
@@ -102,47 +113,59 @@ impl Layout {
     }
 
     pub fn start(&mut self) {
+        self.spring = None;
         self.sizing = true;
         self.asked = false;
     }
 
     // Apply the page's content height. The extra height goes to the lyrics pane.
-    pub fn fit(&mut self, window: &Window, height: u32, grow: bool, zoom: f64) {
+    pub fn fit(&mut self, height: u32, grow: bool, zoom: f64) {
         self.natural = height.clamp(56, 540) as f64;
         self.grow = grow;
         self.zoom = zoom;
-        if !grow && self.chosen.extra < 0. {
-            // Lyrics closed after being dragged small. Reopen them at the normal size.
-            self.chosen.extra = 0.;
-            self.queue_save();
-        }
-        let scale = window.scale_factor();
-        let tall = scale * zoom;
-        let bottom = if grow { self.natural + MIN_EXTRA } else { self.natural };
-        window.set_inner_size_constraints(WindowSizeConstraints::new(
-            px(MIN_WIDTH * scale),
-            px((bottom * tall).ceil()),
-            px(MAX_WIDTH * scale),
-            px(((self.natural + MAX_EXTRA) * tall).ceil()),
-        ));
-        // Mid-drag, the person's pointer sets the size.
-        if !self.sizing { self.settle(window); }
     }
 
-    // Snap the window to the height its content wants.
-    pub fn settle(&self, window: &Window) {
-        let tall = window.scale_factor() * self.zoom;
-        let size = window.inner_size();
-        let target = (self.height() * tall).ceil() as u32;
-        if size.height != target {
-            window.set_inner_size(PhysicalSize::new(size.width, target));
+    pub fn settle(&self, window: &Window, anchor: Option<crate::dock::Anchor>) {
+        let Some(work) = anchor.and_then(|a| crate::native::work_area_at(a.monitor))
+            .or_else(|| crate::native::work_area(window).map(|pair| pair.0)) else { return };
+        if work.width() <= 0 || work.height() <= 0 { return; }
+        let scale = window.scale_factor();
+        let tall = scale * self.zoom;
+        let w = work.width().max(1) as f64;
+        let h = work.height().max(1) as f64;
+        let bottom = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
+        let mut target = self.target(scale, (w as u32, h as u32));
+        if let Some((from, start)) = self.spring {
+            let t = start.elapsed().as_secs_f64() / crate::dock::GLIDE.as_secs_f64();
+            let (_, current) = crate::dock::glide((0, from), (0, target.height as i32), t);
+            target.height = current.clamp(1, work.height()) as u32;
+        } else {
+            window.set_inner_size_constraints(WindowSizeConstraints::new(
+                px((MIN_WIDTH * tall).min(w)),
+                px((bottom * tall).ceil().clamp(1., h)),
+                px((MAX_WIDTH * tall).min(w)),
+                px(((self.natural + MAX_EXTRA) * tall).ceil().min(h)),
+            ));
+        }
+        if self.sizing { return; }
+        if let Some(now) = crate::native::window_rect(window) {
+            let (width, height) = (target.width as i32, target.height as i32);
+            // Move and resize together. The fixed edge never jumps between
+            // WebView measurements, even when the panel grows up or left.
+            let (x, y) = anchor.map_or_else(|| (
+                now.left.clamp(work.left, work.right - width),
+                now.top.clamp(work.top, work.bottom - height),
+            ), |a| a.place(width, height, work));
+            if (now.left, now.top, now.width(), now.height()) != (x, y, width, height) {
+                crate::native::place_sized(window, x, y, width, height);
+            }
         }
     }
 
     // Record a size the person dragged to. Returns true when lyrics should open to fill it.
     pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) -> bool {
-        let logical: LogicalSize<f64> = size.to_logical(scale);
-        let added = logical.height / self.zoom - self.natural;
+        let logical: LogicalSize<f64> = size.to_logical(scale * self.zoom);
+        let added = logical.height - self.natural;
         let mut next = self.chosen;
         next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH);
         if self.grow {
@@ -153,6 +176,10 @@ impl Layout {
             self.queue_save();
         }
         let open = !self.grow && !self.asked && added > OPEN_LYRICS;
+        if open && self.chosen.extra < 0. {
+            self.chosen.extra = 0.;
+            self.queue_save();
+        }
         self.asked |= open;
         open
     }
@@ -174,6 +201,18 @@ impl Layout {
             self.chosen.save();
         }
     }
+}
+
+#[test]
+fn screen_limits_do_not_replace_preferences() {
+    let mut layout = Layout::new(Chosen { width: 1440., extra: 480. }, false);
+    layout.fit(424, true, 1.);
+    assert_eq!(layout.target(1.5, (1920,1032)), PhysicalSize::new(1920,1032));
+    assert_eq!(layout.target(1.5, (3200,1800)), PhysicalSize::new(2160,1356));
+    layout.chosen.extra = -60.;
+    layout.fit(228, false, 1.);
+    layout.fit(424, true, 1.);
+    assert_eq!(layout.target(1.25, (2560,1440)).height, 455);
 }
 
 #[test]
