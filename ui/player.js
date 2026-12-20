@@ -161,7 +161,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   let wordMode = !sampleCues, playing = false, activeRow, frame = 0, lineStart, lineEnd
   // Playback clock for the word fill: the position at a tick and when it arrived.
-  let clockMs = 0, clockAt = 0, lastTick = 0
+  let clockMs = 0, clockAt = 0, lastTick = 0, lastPaint = 0
   // Syllable starts for the active line. On Windows, Waves hears when each sung
   // syllable starts in Spotify's audio: a heard start replaces the estimate, and
   // a held note keeps the next syllable waiting until the singer moves on.
@@ -241,7 +241,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       }
       const fill = continuous ? done / (last - first) : Number(time >= syl[first])
       const word = activeRow.children[i]
-      const value = (fill * 100).toFixed(1) + '%'
+      const value = Math.round(fill * 100) + '%'
       if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
     }
   }
@@ -315,7 +315,9 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
     frame = 0
     if (!activeRow?.isConnected || !playing || now - lastTick > 400) return
     const time = clockMs + now - clockAt
-    paintWords(time, true)
+    // About 30 redraws a second looks just as smooth for a text fill and halves
+    // the painting work. Whole percents skip redraws when nothing moved.
+    if (now - lastPaint >= 32) { lastPaint = now; paintWords(time, true) }
     if (time < (following() ? lineEnd : sylEnd)) frame = requestAnimationFrame(animate)
   }
 
