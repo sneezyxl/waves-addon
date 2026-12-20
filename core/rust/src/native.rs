@@ -7,7 +7,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Foundation::{POINT, RECT},
     Graphics::Gdi::*,
-    UI::HiDpi::GetDpiForWindow,
+    UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
     System::{LibraryLoader::{GetModuleHandleW, GetProcAddress}, Threading::CreateMutexW},
     UI::{Input::KeyboardAndMouse::*, Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::*},
 };
@@ -98,6 +98,17 @@ pub fn work_area_at(origin: (i32, i32)) -> Option<Rect> {
     monitor_info(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) }).map(|m| m.0)
 }
 
+/// The scale (1.0 at 96 DPI) of the monitor whose top-left is `origin`, or of the main monitor
+/// when that monitor is gone. Matches work_area_at.
+pub fn scale_at(origin: (i32, i32)) -> Option<f64> {
+    let point = POINT { x: origin.0, y: origin.1 };
+    let (mut x, mut y) = (0u32, 0u32);
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
+        (GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) >= 0 && x > 0).then(|| x as f64 / 96.)
+    }
+}
+
 pub fn window_rect(window: &Window) -> Option<Rect> {
     unsafe {
         let mut r: RECT = std::mem::zeroed();
@@ -108,12 +119,6 @@ pub fn window_rect(window: &Window) -> Option<Rect> {
 pub fn place_sized(window: &Window, x: i32, y: i32, width: i32, height: i32) {
     if let Some(h) = hwnd(window) {
         unsafe { SetWindowPos(h, null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE); }
-    }
-}
-
-pub fn move_to(window: &Window, x: i32, y: i32) {
-    if let Some(h) = hwnd(window) {
-        unsafe { SetWindowPos(h, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
     }
 }
 

@@ -108,7 +108,7 @@ The page side (asking permission, switching sources, showing the reason) is `wan
 
 ### Window, glass and resizing
 - **[native.rs](rust/src/native.rs)** holds the Windows-only pieces: single instance, the window region (`shape`, per-corner radii matched in [host.css](rust/src/host.css)), snapping while dragging (`watch_placement`), hiding the classic title bar, the glass blur behind the window (`backdrop`), global shortcuts (`hotkeys`) and `spotify:` links.
-- **[size.rs](rust/src/size.rs)** decides the window size. Height follows the page content (`height:` messages from host.js); width and extra lyrics height are the person's choice by dragging an edge, saved to `%APPDATA%\Waves\window.json`.
+- **[size.rs](rust/src/size.rs)** decides the window size. Height follows the page content (`height:` messages from host.js); width and extra lyrics height are the person's choice by dragging an edge, saved to `%APPDATA%\Waves\window.json`. The saved size is a preference in CSS px: `Layout::frame` turns it into physical pixels at the target monitor's own DPI (`native::scale_at`) and `dock::fit` cuts it to that monitor's work area, so Waves never runs off screen or under the taskbar, while the preference itself is kept for a bigger screen.
 - **[dock.rs](rust/src/dock.rs)** keeps where Waves is docked as an anchor (corner, edge, edge middle or a spot along the free room) in `%APPDATA%\Waves\dock.json`, so it stays put when its height, the DPI, the resolution or the taskbar changes. It also picks the corner radii: square against the screen, 28px open corner in a corner, 16px on an edge, 8px floating or with glass. host.js `setDock` animates the page outline to match.
 
 ### host.js and host.css: core's layer inside the page
@@ -167,4 +167,5 @@ The project's targets in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#measurem
 - **Resize by dragging the edges:** [PR 34](https://github.com/sneezyxl/waves-addon/pull/34). See [size.rs](rust/src/size.rs).
 - **Long titles scroll instead of being cut off:** [PR 39](https://github.com/sneezyxl/waves-addon/pull/39). See `fitTitles` in [host.js](rust/src/host.js).
 - **Version info and a Windows manifest in Waves.exe**, to look less suspicious to antivirus: [PR 42](https://github.com/sneezyxl/waves-addon/pull/42). See [build.rs](rust/build.rs).
+- **Screen-aware sizing (Dec 20):** every size Waves takes, including a glide to an app's spot on another monitor and a drag onto a smaller screen, is fitted to the destination work area at that monitor's DPI before it moves, and glides change size on the way instead of jumping at the end. See `dock::fit`, `dock::glide_rect` and `Layout::frame` in [size.rs](rust/src/size.rs).
 - **Still open:** the draft proposal for word and syllable lyric timing in the contract, [PR 36](https://github.com/sneezyxl/waves-addon/pull/36), which needs both owners.
