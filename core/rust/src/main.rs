@@ -414,13 +414,6 @@ fn main() {
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
-                s if s.starts_with("genius:") && app.connected && !smoke => {
-                    if let Some((id,path))=&app.track {
-                        if id == &s[7..] && !native::open_genius(path) {
-                            app.script("notify('Could not open Genius')");
-                        }
-                    }
-                }
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
