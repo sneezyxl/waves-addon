@@ -786,6 +786,15 @@
   const receive = makePlayer(command => {
     if (!panel.hidden) send(JSON.stringify(command))
   }, sampleCover)
+  // Click a lyric line to jump the song to it. Only lines with a real start:
+  // lines Spotify hasn't reached yet can sit at the song's end.
+  lyrics.addEventListener('click', e => {
+    const row = e.target.closest?.('#lyrics > p')
+    if (!row || panel.hidden || getSelection()?.toString()) return
+    const line = displayed[[...lyrics.children].indexOf(row)]
+    if (!Number.isFinite(line?.startMs) || !current || line.startMs >= current.durationMs - 1000) return
+    send(JSON.stringify({type:'player_seek',payload:{positionMs:Math.max(0, Math.round(line.startMs))}}))
+  })
   get('#themes [value=game]').textContent = 'Adaptive art'
   get('#themes [value=game]').title = 'Tint the transparent background from the current cover'
   get('#scene-row').hidden = true

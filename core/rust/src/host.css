@@ -206,3 +206,6 @@ html[data-still] #lyrics:not([hidden]) { animation:none }
 @media (prefers-reduced-motion: reduce) {
   main, #waiting, main[data-paused] { transition:none !important; opacity:1 !important }
 }
+
+/* Lyric lines jump the song to that line when clicked (host.js). */
+#lyrics > p { cursor:pointer }

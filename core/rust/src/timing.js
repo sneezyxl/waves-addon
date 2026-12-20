@@ -37,7 +37,11 @@ const WavesTiming = (() => {
     }
     rates.sort((a,b) => a-b)
     const pace = clamp(rates[Math.floor(rates.length/2)] ?? 225, 115, 320)
-    const budget = Math.min((end-line.startMs)*0.93, open ? pace*n*0.88 : 900+n*330)
+    // A chant like "skate, four, skate, four" is spread over its whole line on
+    // purpose. Don't squeeze it into the time ordinary words would take.
+    const unique = new Set(words.map(w => w.toLowerCase().replace(/[^a-z0-9']/g,''))).size
+    const chant = n >= 4 && unique * 2 <= n
+    const budget = Math.min((end-line.startMs)*0.93, open ? pace*n*0.88 : chant ? Infinity : 900+n*330)
     const weights = words.map(w => {
       const token = w.toLowerCase().replace(/[^a-z']/g,'')
       const syllables = token.replace(/e$/,'').match(/[aeiouy]+/g)?.length || 1

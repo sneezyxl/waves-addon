@@ -132,8 +132,19 @@ impl Timing {
         if self.track != track || self.lines != page.lines {
             let lines_at = if self.lines != page.lines { Some(now) } else { self.lines_at };
             let reference = self.reference.take().filter(|(t, _, _)| t == track);
-            *self = Timing { track: track.to_owned(), times: vec![None; page.lines.len()], lines: page.lines,
-                lines_at, reference, ..Self::default() };
+            // Spotify sometimes re-renders the same song's lines (one added or
+            // dropped). Keep the times already seen for lines that are still there,
+            // so upcoming lines don't fall back to the song's end.
+            let same = self.track == track;
+            let times = if same { carry(&self.lines, &self.times, &page.lines) } else { vec![None; page.lines.len()] };
+            // The highlighted line too, so seeing it again doesn't count as a new start.
+            let current = self.current.filter(|_| same).and_then(|i| {
+                let mut marks = vec![None; self.lines.len()];
+                marks[i] = Some(0);
+                carry(&self.lines, &marks, &page.lines).iter().position(Option::is_some)
+            });
+            *self = Timing { track: track.to_owned(), times, lines: page.lines,
+                lines_at, reference, current, ..Self::default() };
             self.rematch();
             changed = true;
         }
@@ -199,6 +210,27 @@ impl Timing {
         }
         out
     }
+}
+
+// Times from the old lines for the same text in the new lines, matched in order.
+fn carry(old: &[String], times: &[Option<u64>], new: &[String]) -> Vec<Option<u64>> {
+    let (n, m) = (old.len(), new.len());
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if old[i] == new[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+        }
+    }
+    let mut out = vec![None; m];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if old[i] == new[j] && dp[i][j] == dp[i + 1][j + 1] + 1 {
+            out[j] = times.get(i).copied().flatten();
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] { i += 1 } else { j += 1 }
+    }
+    out
 }
 
 fn words(s: &str) -> Vec<String> {
@@ -621,3 +653,18 @@ fn word_timing_follows_matched_lines() {
     assert_eq!(out[0]["partsEstimated"], false);
     assert!(out[1].get("parts").is_none());
 }
+
+#[test]
+fn re_rendered_lines_keep_their_times() {
+    let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut t = Timing::default();
+    let now = Instant::now();
+    t.update("t1", Page { lines: lines(&["a", "b", "c"]), current: Some(0) }, 1000, 9000, now);
+    t.update("t1", Page { lines: lines(&["a", "b", "c"]), current: Some(1) }, 3000, 9000, now);
+    // Spotify adds a line at the top; "a" and "b" keep their times.
+    let out = t.update("t1", Page { lines: lines(&["intro", "a", "b", "c"]), current: Some(2) }, 3100, 9000, now).unwrap();
+    assert_eq!(out[1]["startMs"], 1000);
+    assert_eq!(out[2]["startMs"], 3000);
+    assert_eq!(carry(&lines(&["x", "y"]), &[Some(1), Some(2)], &lines(&["z"])), vec![None]);
+}
+

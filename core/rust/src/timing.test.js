@@ -11,6 +11,10 @@ assert(T.usable(entry,lines,2000))
 assert.equal(T.plan(lines,0,2000,entry.rows[0]).source,'cached')
 assert.equal(T.plan(lines,0,2000,[0,990,10]).source,'estimated')
 assert.equal(T.plan([lines[0],{...lines[1],startMs:2000}],0,2000).source,'pace')
+// A repeated chant uses its whole line instead of a few hundred ms per word.
+const chant = [{startMs:0,text:'Skate, four, skate, four, skate, four, skate, four'},{startMs:14000,text:'next'}]
+assert(T.plan(chant,0,20000).cues[8] > 12000)
+assert(T.plan([{startMs:0,text:'one two three four five six seven eight'},{startMs:14000,text:'next'}],0,20000).cues[8] < 4000)
 assert.notEqual(T.key(track,lines),T.key({...track,album:'live'},lines))
 assert.notEqual(T.key(track,lines),T.key(track,lines.slice().reverse()))
 assert(!T.usable(entry,[lines[0],{...lines[1],startMs:1800}],2000))
