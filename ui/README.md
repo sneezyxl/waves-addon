@@ -10,7 +10,13 @@ from `ui/` and open `dist/Karaoke.html`.
 Switch between Classic and Karaoke above the lyrics and scrub to replay a word.
 Tides uses hand-authored sample cues. Afterglow estimates timing from word length
 and the interval between lines. Skip again to test missing lyrics. Reduced motion
-uses whole-word steps. These cues are local to the preview and do not change IPC.
+uses whole-word steps. Hand-authored cues stay in the preview.
+
+The Windows player opens synced lyrics in Karaoke by default. Choose Classic above
+the lyrics to return to whole-line highlighting. The player saves this preference
+when browser storage is available. Windows estimates word timing from line starts
+and word length. The fill can drift from the vocals, especially during pauses or
+fast verses. Each new line resets the estimate. No audio or extra service is used.
 
 Open the gear in Now Playing to choose Album art (default), Light, Dark,
 System, Glass or the preview-only Adaptive Game. System follows the device
