@@ -41,7 +41,15 @@
     const card = panel.hidden ? waiting : panel
     const content = panel.hidden ? document.querySelector('#quitWaiting') : document.querySelector('#player')
     const grow = shape !== 'art' && !banner && !panel.hidden && !lyricsPane.hidden && appearance.hidden
-    const bottom = content.getBoundingClientRect().bottom - card.getBoundingClientRect().top
+    // Lowest edge of the player, including parts placed outside its box (the banner's
+    // timeline), so nothing hangs past the bottom of the window. Scrolling lists stay inside.
+    let lowest = content.getBoundingClientRect().bottom
+    if (!panel.hidden) for (const el of content.querySelectorAll('*')) {
+      if (getComputedStyle(el).position !== 'absolute' || el.closest('#lyrics')) continue
+      const r = el.getBoundingClientRect()
+      if (r.height && r.bottom > lowest) lowest = r.bottom
+    }
+    const bottom = lowest - card.getBoundingClientRect().top
     const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
     fitLyrics(grow, height)
     const layout = shape === 'art' ? '88:0:art' : height + ':' + (grow ? 1 : 0)
