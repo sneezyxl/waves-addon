@@ -42,6 +42,30 @@ main:has(#appearance:not([hidden])) header::before { content:"Appearance"; font-
 #timingBench[aria-pressed=true] { background:color-mix(in srgb,currentColor 22%,transparent) }
 #lrclibTiming[aria-pressed=true] { background:color-mix(in srgb,currentColor 22%,transparent) }
 #quitWaiting:hover, #quitPlayer:hover { background:#a52b35; color:white }
+#updates { margin-top:14px; padding-top:12px; border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);
+  font:13px "Segoe UI",sans-serif }
+#updates label { display:flex; align-items:center; gap:10px }
+#updates input[type=checkbox] { appearance:auto; width:17px; height:17px; margin:0; accent-color:#299461 }
+#updates .build { display:flex; align-items:center; gap:10px; margin-top:10px; min-height:28px }
+#updates .build span { flex:1; min-width:0; opacity:.7; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#updates [data-u=check], #updateBar button { font:600 12px "Segoe UI",sans-serif; width:auto; height:28px; flex:none;
+  padding:0 12px; border-radius:14px; background:color-mix(in srgb,currentColor 12%,transparent) }
+#updates [data-u=check]:hover { outline:1px solid currentColor }
+#updates .back { display:block; width:auto; height:22px; line-height:22px; overflow:visible; white-space:nowrap; margin-top:6px; padding:0; border-radius:0; background:none;
+  font:12px "Segoe UI",sans-serif; opacity:.6; text-decoration:underline; text-underline-offset:2px }
+#updates .back:hover { opacity:.9; background:none }
+#updates .back:active { transform:none }
+#updates .back[data-armed] { opacity:1; color:#e5535f; text-decoration:none; font-weight:600 }
+#updates [hidden] { display:none }
+#updateBar { position:fixed; left:8px; right:8px; bottom:8px; z-index:5; display:flex; align-items:center;
+  gap:8px; padding:6px 6px 6px 12px; border-radius:16px; background:#101215ef; color:white;
+  font:12px "Segoe UI",sans-serif }
+#updateBar[hidden] { display:none }
+#updateBar span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#updateBar button[data-u=restart] { background:#299461; color:white }
+#updateBar button[data-u=later] { background:#ffffff1f; color:white }
+html[data-layout=banner] #updateBar { left:4px; right:4px; bottom:4px }
+html[data-layout=art] #updateBar { display:none }
 #waiting { background:#101215; color:#eff3ff; line-height:1.45 }
 #waiting strong { display:block; font-size:19px; margin-bottom:8px }
 #waiting p { font:13px/1.4 "Segoe UI",sans-serif; letter-spacing:normal; padding:10px 0 0 }

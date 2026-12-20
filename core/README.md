@@ -38,3 +38,29 @@ With Waves visible and lyrics open, press **Ctrl+Alt+F9**. The existing notifica
 - **Connection failed**, **rate limited**, **HTTP** and **response limit reached** indicate request problems. **Invalid response or timing** indicates unreadable data.
 
 The shortcut is global while Waves runs. If Windows reports a shortcut conflict, the other controls still work.
+
+## Waves Dev for Windows
+
+For Jose and Augie: every successful main build also lands on the public
+[Waves Dev prerelease](https://github.com/sneezyxl/waves-addon/releases/tag/dev).
+Download **Waves-Dev.exe** from there once and open it. Nothing else to install,
+no PowerShell, GitHub CLI or sign-in.
+
+After that, Waves checks that page at launch and every three hours. When a newer
+main build is out, it downloads it next to Waves-Dev.exe, checks its SHA-256 against
+the build's `build.json`, and shows **Update ready · abc1234** with **Restart** and
+**Later**. Nothing changes until you pick Restart. Restart starts the new build and
+closes this one only once the new player is up. If it doesn't start within 45 seconds,
+the old file goes back, Waves reopens and that build is skipped until a newer one.
+Playback is never touched, and window size, dock and app spots carry over as on any
+reopen.
+
+Settings shows the build you're on, **Get new builds automatically**, **Check now**
+and **Go back a build**, which needs a second press within 4 seconds, then restarts on
+the previous build and skips the one you left until a newer one is out. Updates are on by default only for a file named `Waves-Dev*.exe`. The
+numbered public releases stay off unless you turn the switch on. Local builds never
+update. Files next to the player: `Waves-Dev.update.exe` (downloaded, waiting) and
+`Waves-Dev.previous.exe` (one build back). Choices live in `%APPDATA%\Waves\update.json`.
+
+This trusts GitHub and this repository's main workflow. It is a developer channel
+for unsigned code, not a public auto-updater.

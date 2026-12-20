@@ -14,6 +14,7 @@ mod shelf;
 mod size;
 mod spots;
 mod spotify_lyrics;
+mod update;
 mod worker;
 
 use media::{Control, Output};
@@ -54,6 +55,10 @@ enum Action {
     Dock(native::Placement),
     // The app now in front (its exe name), or None when it can't be read.
     Front(Option<String>),
+    // A Waves Dev check finished.
+    Update(update::Status),
+    // The updated (or previous) player this one started did or didn't show its UI.
+    Restarted(bool),
 }
 
 // Waves sliding into its dock slot: from, to, when it started.
@@ -103,6 +108,22 @@ struct Host {
     song: String,
     // The ring of actions that opens around the held artwork tile.
     dial: dial::Dial,
+    updates: Updates,
+}
+
+// Waves Dev in-app updates. See update.rs.
+#[derive(Default)]
+struct Updates {
+    tx: Option<std::sync::mpsc::Sender<update::Job>>,
+    on: bool,
+    note: String,
+    ready: Option<update::Build>,
+    // The build the person said Later to. It is offered again on the next launch.
+    later: Option<String>,
+    // While the swapped-in player starts: the file it came from and whether it is a step back.
+    restarting: Option<(std::path::PathBuf, bool)>,
+    // Shown once the page is back after a failed restart.
+    notice: Option<String>,
 }
 
 impl Host {
@@ -223,6 +244,88 @@ impl Host {
         if self.dock.set_preview(Some(dock::Sides::of(&spot.anchor))) { self.reshape(); }
         let m = motion::Motion::new(now, to, (0., 0.), motion::DOCK, work);
         self.glide = Some((m, Instant::now()));
+    }
+
+    fn push_update(&self) {
+        let u = &self.updates;
+        let ready = u.ready.as_ref().filter(|b| u.later.as_deref() != Some(b.commit.as_str()));
+        let previous = update::Files::here().is_some_and(|f| f.previous.is_file());
+        let state = serde_json::json!({
+            "build": update::short(update::COMMIT),
+            "local": update::COMMIT.is_empty(),
+            "on": u.on,
+            "note": u.note,
+            "ready": ready.map(|b| update::short(&b.commit)),
+            "previous": previous && !update::COMMIT.is_empty(),
+        });
+        self.script(&format!("window.updateState?.({state})"));
+    }
+
+    fn set_updates(&mut self, on: bool) {
+        let mut prefs = update::Prefs::load();
+        prefs.enabled = Some(on);
+        prefs.save();
+        self.updates.on = on;
+        if on && self.updates.tx.is_none() && !update::COMMIT.is_empty() {
+            self.updates.tx = Some(update::start(self.proxy.clone(), true));
+            self.updates.note = "Checking for a newer build".into();
+        } else if !on {
+            if let Some(tx) = self.updates.tx.take() { let _ = tx.send(update::Job::Stop); }
+            self.updates.ready = None;
+            self.updates.note = String::new();
+        }
+        self.push_update();
+    }
+
+    // Put the new (or previous) build in place, start it, and hand over once it shows its UI.
+    fn restart(&mut self, back: bool) {
+        if self.updates.restarting.is_some() { return; }
+        let Some(files) = update::Files::here() else { return };
+        let candidate = if back {
+            if !files.previous.is_file() { self.script("notify('No previous build here')"); return; }
+            files.previous.clone()
+        } else {
+            match &self.updates.ready {
+                Some(b) if update::still_valid(&files.staged, b) => files.staged.clone(),
+                _ => {
+                    self.updates.ready = None;
+                    self.push_update();
+                    self.script("notify('Update not ready. Check again.')");
+                    return;
+                }
+            }
+        };
+        if files.swap_in(&candidate).is_err() {
+            self.script("notify('Cannot replace Waves here. Is the folder read-only?')");
+            return;
+        }
+        self.layout.save_now();
+        self.sleep(true);
+        native::release_instance();
+        self.updates.restarting = Some((candidate, back));
+        update::launch(files.current, self.proxy.clone());
+    }
+
+    fn restarted(&mut self, ok: bool) -> bool {
+        let Some((candidate, back)) = self.updates.restarting.take() else { return false };
+        let mut prefs = update::Prefs::load();
+        if ok {
+            // After stepping back, don't offer the build just left until a newer one exists.
+            if back { prefs.skip = Some(update::COMMIT.to_owned()); prefs.save(); }
+            return true;
+        }
+        let restored = update::Files::here().is_some_and(|f| f.swap_back(&candidate).is_ok());
+        if !back {
+            if let Some(b) = self.updates.ready.take() { prefs.skip = Some(b.commit); prefs.save(); }
+        }
+        native::first_instance();
+        self.updates.notice = Some(if restored {
+            format!("That build didn't start. Still on {}", update::short(update::COMMIT))
+        } else {
+            "That build didn't start. Reopen Waves".into()
+        });
+        self.show();
+        false
     }
 
     fn reshape(&self) {
@@ -363,7 +466,14 @@ fn main() {
         auto: None,
         song: String::new(),
         dial: Default::default(),
+        updates: Default::default(),
     };
+    if !smoke {
+        let on = update::Files::here().is_some_and(|f| update::default_on(update::Prefs::load().enabled, &f.current));
+        app.updates.on = on;
+        if update::COMMIT.is_empty() { app.updates.note = "Local build. Updates come with main builds".into(); }
+        else if on { app.updates.tx = Some(update::start(app.proxy.clone(), true)); }
+    }
     if !smoke { native::watch_front(app.proxy.clone()); }
     app.fit_screen();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
@@ -498,6 +608,22 @@ fn main() {
                     let name: String = s[11..].chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(80).collect();
                     mark(&format!("fail{phase}-{name}"));
                 }
+                "update:check" if !smoke => {
+                    if let Some(tx) = &app.updates.tx {
+                        app.updates.later = None;
+                        app.updates.note = "Checking for a newer build".into();
+                        let _ = tx.send(update::Job::Check);
+                        app.push_update();
+                    }
+                }
+                "update:on" if !smoke => app.set_updates(true),
+                "update:off" if !smoke => app.set_updates(false),
+                "update:later" => {
+                    app.updates.later = app.updates.ready.as_ref().map(|b| b.commit.clone());
+                    app.push_update();
+                }
+                "update:restart" if !smoke => app.restart(false),
+                "update:previous" if !smoke => app.restart(true),
                 "drag" => { let _ = app.window.drag_window(); }
                 "dial:warm" if !smoke => app.dial.warm(target, app.proxy.clone()),
                 s if s.starts_with("dial:open:") => {
@@ -557,8 +683,18 @@ fn main() {
                     // The smoke test checks the full player; nobody hovers it in CI.
                     if smoke { app.script("window.setIdleMode?.(false)"); }
                     app.window.set_visible(true);
+                    if let Ok(id) = std::env::var("WAVES_DEV_READY") {
+                        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            let path = std::env::temp_dir().join(format!("waves-{id}.ready"));
+                            let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
+                        }
+                    }
                     if app.show_lyrics {
                         app.script(&format!("window.resumeLyrics?.({})", app.lyrics_on));
+                    }
+                    app.push_update();
+                    if let Some(text) = app.updates.notice.take() {
+                        app.script(&format!("notify({})", serde_json::json!(text)));
                     }
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
@@ -727,6 +863,24 @@ fn main() {
             }
             Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
+            Event::UserEvent(Action::Update(status)) if app.updates.on => {
+                match status {
+                    update::Status::Ready(build) => {
+                        app.updates.note = format!("Update ready: {}", update::short(&build.commit));
+                        app.updates.ready = Some(build);
+                    }
+                    update::Status::UpToDate => {
+                        app.updates.note = "Up to date".into();
+                        app.updates.ready = None;
+                    }
+                    update::Status::Failed(why) => app.updates.note = why.into(),
+                }
+                if app.ready { app.push_update(); }
+            }
+            Event::UserEvent(Action::Restarted(ok)) => {
+                if app.restarted(ok) { *flow = ControlFlow::Exit; return; }
+            }
+            Event::UserEvent(Action::Hide) if app.updates.restarting.is_some() => {}
             Event::UserEvent(Action::Hide) => {
                 if app.view.is_some() { stop_capture(); app.sleep(true); } else { app.show(); }
             }
