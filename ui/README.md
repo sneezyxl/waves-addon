@@ -3,6 +3,15 @@
 Open index.html in Edge. Press play to simulate playback and use the microphone
 to expand or collapse synced lyrics. Skip twice to try a track without lyrics.
 The preview uses original generated covers and sample text. It produces no audio.
+
+Open `index.html#karaoke` in Edge for a silent, auto-playing karaoke demo.
+For a standalone copy with Glass as the default, run `node build-karaoke.cjs`
+from `ui/` and open `dist/Karaoke.html`.
+Switch between Classic and Karaoke above the lyrics and scrub to replay a word.
+Tides uses hand-authored sample cues. Afterglow estimates timing from word length
+and the interval between lines. Skip again to test missing lyrics. Reduced motion
+uses whole-word steps. These cues are local to the preview and do not change IPC.
+
 Open the gear in Now Playing to choose Album art (default), Light, Dark,
 System, Glass or the preview-only Adaptive Game. System follows the device
 color preference. Glass density darkens the blurred cover. Background opacity
