@@ -18,7 +18,7 @@ pub fn create(
             <button id="quitWaiting" type="button">Quit Waves</button></div>
             <div id="notice" role="status" hidden></div><main hidden>"#)
         .replace(r#"<script src="player.js"></script>"#, &format!("<script>{}</script>",include_str!("../../../ui/player.js")))
-        .replace(r#"<script src="preview.js"></script>"#, &format!("<script>{}</script>",include_str!("host.js")));
+        .replace(r#"<script src="preview.js"></script>"#, &format!("<script>{}</script><script>{}</script>",include_str!("timing.js"),include_str!("host.js")));
     WebViewBuilder::new()
         .with_html(html)
         .with_transparent(true)

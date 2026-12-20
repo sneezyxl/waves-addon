@@ -2,7 +2,7 @@
 // in the vocal range (and in the bass range, for reference) 100 times a second.
 // The page logs when each word lit up next to it and saves both to one file, so
 // the karaoke timing can be checked against where the voice really is. No sound
-// is kept: only two loudness numbers per 10 ms. Nothing runs outside a benchmark.
+// is kept: only level and onset measurements per 10 ms. Nothing runs outside a benchmark.
 
 const RATE: usize = 48_000;
 const HOP: usize = 480; // 10 ms
@@ -19,6 +19,12 @@ impl Biquad {
         let (b0, b1, b2) = if kind == b'h' { ((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0) } else { ((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0) };
         Biquad { b: [b0 / a0, b1 / a0, b2 / a0], a: [-2.0 * c / a0, (1.0 - alpha) / a0], z: [0.0; 2] }
     }
+    fn band(hz: f32, width: f32) -> Self {
+        let w = 2.0 * std::f32::consts::PI * hz / RATE as f32;
+        let alpha = w.sin() * width / (2.0 * hz);
+        let gain = alpha / (1.0 + alpha);
+        Self { b: [gain, 0.0, -gain], a: [-2.0*w.cos()/(1.0+alpha), (1.0-alpha)/(1.0+alpha)], z: [0.0; 2] }
+    }
     fn run(&mut self, x: f32) -> f32 {
         let y = self.b[0] * x + self.z[0];
         self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
@@ -27,24 +33,42 @@ impl Biquad {
     }
 }
 
-// Loudness per 10 ms in dB: (vocal 300-3000 Hz, bass below 150 Hz).
-pub struct Meter { voice: [Biquad; 4], bass: [Biquad; 2], sums: (f32, f32), count: usize }
+// Mel-spaced IIR filter bank, 160 Hz to 8 kHz. Flux is mean positive
+// log-energy change across bands, not a vocal probability.
+const N: usize = 12;
+pub type Frame = (i16, i16, i16, [i16; N]);
+pub struct Meter {
+    bands: [Biquad; N], power: [f32; N], previous: Option<[i16; N]>,
+    voice: [Biquad; 4], bass: [Biquad; 2], sums: (f32, f32), count: usize }
 impl Default for Meter { fn default() -> Self { Self::new() } }
 impl Meter {
     pub fn new() -> Self {
-        Meter { voice: [Biquad::new(b'h', 300.0), Biquad::new(b'h', 300.0), Biquad::new(b'l', 3000.0), Biquad::new(b'l', 3000.0)],
+        let edge = |i: usize| 860.0 * (8700.0_f32/860.0).powf(i as f32/N as f32) - 700.0;
+        Meter {
+            bands: std::array::from_fn(|i| Biquad::band((edge(i)*edge(i+1)).sqrt(), edge(i+1)-edge(i))),
+            power: [0.0; N], previous: None,
+            voice: [Biquad::new(b'h', 300.0), Biquad::new(b'h', 300.0), Biquad::new(b'l', 3000.0), Biquad::new(b'l', 3000.0)],
             bass: [Biquad::new(b'l', 150.0), Biquad::new(b'l', 150.0)], sums: (0.0, 0.0), count: 0 }
     }
-    pub fn feed(&mut self, samples: &[f32], out: &mut Vec<(i16, i16)>) {
+    pub fn feed(&mut self, samples: &[f32], out: &mut Vec<Frame>) {
         let db = |sum: f32| (10.0 * (sum / HOP as f32 + 1e-10).log10()).round().clamp(-100.0, 10.0) as i16;
         for &x in samples {
             let v = self.voice.iter_mut().fold(x, |s, f| f.run(s));
             let b = self.bass.iter_mut().fold(x, |s, f| f.run(s));
             self.sums.0 += v * v;
             self.sums.1 += b * b;
+            for (filter, power) in self.bands.iter_mut().zip(&mut self.power) {
+                let y = filter.run(x);
+                *power += y*y;
+            }
             self.count += 1;
             if self.count == HOP {
-                out.push((db(self.sums.0), db(self.sums.1)));
+                let levels = self.power.map(db);
+                let flux = self.previous.map_or(0, |prev| levels.iter().zip(prev)
+                    .map(|(&v,p)| (v.max(-75)-p.max(-75)).max(0)).sum::<i16>() / N as i16);
+                out.push((db(self.sums.0), db(self.sums.1), flux, levels));
+                self.previous = Some(levels);
+                self.power.fill(0.0);
                 self.sums = (0.0, 0.0);
                 self.count = 0;
             }
@@ -60,7 +84,20 @@ mod tests {
         let mut out = vec![];
         let s: Vec<f32> = (0..RATE).map(|i| (2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin() * 0.5).collect();
         m.feed(&s, &mut out);
-        out[50]
+        (out[50].0, out[50].1)
+    }
+    #[test]
+    fn flux_is_continuous_across_chunks() {
+        let mut m = Meter::new();
+        let mut out = vec![];
+        m.feed(&[0.0; HOP-1], &mut out);
+        assert!(out.is_empty());
+        m.feed(&[0.0], &mut out);
+        let tone: Vec<_> = (0..HOP).map(|i| (i as f32 * 0.2).sin()).collect();
+        m.feed(&tone, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].2, 0);
+        assert!(out[1].2 > 0);
     }
     #[test]
     fn bands_separate_voice_from_bass() {
@@ -75,7 +112,7 @@ mod tests {
 
 #[cfg(windows)]
 mod capture {
-    use super::{Meter, RATE};
+    use super::{Frame, Meter, RATE};
     use std::{sync::mpsc::{sync_channel, Receiver, SyncSender, RecvTimeoutError}, time::{Duration, Instant}};
     use windows::{
         core::{implement, Interface, IUnknown, HRESULT, PROPVARIANT},
@@ -175,7 +212,7 @@ mod capture {
     }
 
     // Each report: loudness frames (vocal dB, bass dB) and how long ago the last one ended.
-    pub struct Report { pub frames: Vec<(i16, i16)>, pub ago_ms: f64 }
+    pub struct Report { pub frames: Vec<Frame>, pub ago_ms: f64 }
 
     fn run(control: Receiver<bool>, report: impl Fn(Report)) {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -237,5 +274,19 @@ pub fn save(json: &str) -> Option<std::path::PathBuf> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let path = dir.join(format!("timing-benchmark-{stamp}.json"));
     std::fs::write(&path, serde_json::to_vec(&value).ok()?).ok()?;
+    if value["plan"].is_object() {
+        let mut plans = cache();
+        plans.retain(|p| p["key"] != value["plan"]["key"]);
+        plans.insert(0, value["plan"].clone());
+        plans.truncate(12);
+        let _ = std::fs::write(dir.join("timing-cache-v2.json"), serde_json::to_vec(&plans).ok()?);
+    }
     Some(path)
+}
+
+pub fn cache() -> Vec<serde_json::Value> {
+    let Some(root) = std::env::var_os("APPDATA") else { return vec![] };
+    let path = std::path::PathBuf::from(root).join("Waves").join("timing-cache-v2.json");
+    if !path.metadata().is_ok_and(|m| m.len() < 4_000_000) { return vec![] }
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
