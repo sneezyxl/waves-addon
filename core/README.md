@@ -21,3 +21,9 @@ Verify Spotify starting late, browser playback alongside Spotify, rapid skips, p
 ## Check memory during playback
 
 Open Task Manager with Ctrl+Shift+Esc. In Processes expand Waves to see its WebView2 children. In Details, right-click a column header and enable Commit size and Handles. Compare the same visible and hidden states after warm-up. Cycle Ctrl+Alt+H, change tracks and reopen lyrics. Watch for a sustained rise in the hidden baseline after waiting for renderer shutdown. A one-time increase or the system-wide WebView2 total cannot diagnose a leak.
+
+## Performance checks
+
+The core CI log reports synthetic timings under `WAVES PERF`. For optimized local measurements run `cargo test --release --locked --manifest-path rust/Cargo.toml -- --show-output --test-threads=1` from core. Compare the same build profile on the same machine. The lyric test times Rust highlight updates on 256 lines. The playlist test measures decoding a near-limit cached song and checks the 128-song, 8 MiB encoded payload budget across 512 insertions. No cache survives exit. Timings exclude Spotify reads, network and rendering. Treat them as trends because shared runner load varies.
+
+During the Windows smoke test, hidden2 is the warmed baseline. CI flags a metric if both samples exceed baseline by more than 4 MiB of host private memory, 16 MiB across the process tree, or 32 host handles. These are initial regression thresholds. A short smoke test can miss slow leaks, so repeat the playback checks above for longer sessions.

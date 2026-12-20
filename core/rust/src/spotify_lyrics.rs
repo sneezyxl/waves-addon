@@ -110,24 +110,23 @@ impl Timing {
 
     fn rows(&self, duration: u64) -> Vec<Value> {
         let end = if duration > 0 { duration } else { 24 * 3600 * 1000 };
-        let known: Vec<(usize, u64)> = self.times.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, t))).collect();
+        // Each known timestamp closes one gap. Advance through the known
+        // times just once, including after a seek over many unseen lines.
+        let mut known = self.times.iter().enumerate()
+            .filter_map(|(i, t)| t.map(|ms| (i + 1, ms)));
+        let mut next = known.next();
+        let (mut left, mut base) = (0, 0);
         let mut out = Vec::with_capacity(self.lines.len());
         for (i, text) in self.lines.iter().enumerate() {
-            let start = match self.times[i] {
-                Some(t) => t,
-                None => {
-                    let before = known.iter().rev().find(|(j, _)| *j < i).copied();
-                    let after = known.iter().find(|(j, _)| *j > i).copied();
-                    match (before, after) {
-                        // Not reached yet.
-                        (_, None) => end,
-                        // Spread lines Waves did not see between the times it did see.
-                        (b, Some((aj, at))) => {
-                            let (bj, bt) = b.map(|(j, t)| (j as i64, t)).unwrap_or((-1, 0));
-                            bt + (at - bt) * (i as i64 - bj) as u64 / (aj as i64 - bj) as u64
-                        }
-                    }
+            let index = i + 1;
+            let start = match next {
+                Some((right, at)) if index == right => {
+                    (left, base) = (right, at);
+                    next = known.next();
+                    at
                 }
+                Some((right, at)) => base + (at - base) * (index - left) as u64 / (right - left) as u64,
+                None => end,
             };
             out.push(json!({"startMs": start.min(end), "text": text}));
         }
@@ -317,7 +316,7 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
     }).flatten() else { return };
     let (mut reader, mut scanned, mut may_open) = (None, Instant::now(), false);
     let mut want = false;
-    let mut last: Option<Result<Page, &'static str>> = None;
+    let mut last: Option<Result<(), &'static str>> = None;
     let mut failing: Option<Instant> = None;
     loop {
         let wait = if want { rx.recv_timeout(POLL) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
@@ -347,8 +346,10 @@ fn run(proxy: Proxy, rx: Receiver<bool>) {
         }
         if now.is_ok() { failing = None; }
         // Lines go out on every read so the main thread notices a song change at once.
-        if now.is_ok() || last.as_ref() != Some(&now) {
-            last = Some(now.clone());
+        // Remember only availability and the error reason, never a second page.
+        let status = now.as_ref().map(|_| ()).map_err(|why| *why);
+        if status.is_ok() || last != Some(status) {
+            last = Some(status);
             let out = match now { Ok(p) => State::Lines(p), Err(why) => State::Off(why) };
             if proxy.send_event(crate::Action::SpotifyLyrics(out)).is_err() { return; }
         }
@@ -411,4 +412,60 @@ fn missing_highlight_yields_once_and_recovers_even_on_the_same_line() {
     assert!(matches!(sample("one", Some(0), 66), Show(_)));
     assert!(t.synced("one"));
     assert!(!t.synced("two"));
+}
+
+#[test]
+fn timing_gaps_preserve_order_and_exact_anchors() {
+    // Exhaust every combination of observed and missed highlights on a short page.
+    for mask in 0..256 {
+        let times: Vec<_> = (0..8).map(|i| {
+            (mask & (1 << i) != 0).then_some((i + 1) as u64 * 101)
+        }).collect();
+        let timing = Timing { lines: vec!["line".into(); 8], times, ..Timing::default() };
+        let rows = timing.rows(1000);
+        for (i, row) in rows.iter().enumerate() {
+            let expected = if mask >> i != 0 { (i + 1) * 101 } else { 1000 };
+            assert_eq!(row["startMs"], expected as u64, "mask {mask} line {i}");
+        }
+    }
+}
+
+#[test]
+fn playback_stress() {
+    use SyncUpdate::*;
+    let mut timing = Timing::default();
+    let mut samples = Vec::new();
+    let start = Instant::now();
+    let lines: Vec<_> = (0..256).map(|i| format!("Test line {i}")).collect();
+    for song in 0..16 {
+        let id = format!("track{song}");
+        let mut page = Page { lines: lines.clone(), current: None };
+        page.lines[0] = id.clone();
+        let now = start + Duration::from_secs(song * 600);
+        for i in 0..256 {
+            page.current = Some(i);
+            let position = i as u64 * 2000;
+            let at = now + Duration::from_millis(position);
+            let snapshot = page.clone();
+            let before = Instant::now();
+            let Show(rows) = timing.observe(&id, snapshot, position, 512000, at) else { panic!("missed line") };
+            samples.push(before.elapsed().as_micros());
+            assert_eq!(rows[i]["startMs"], position);
+            assert_eq!(rows[0]["text"], id);
+            assert!(matches!(timing.observe(&id, page.clone(), position + 250, 512000,
+                at + Duration::from_millis(250)), Keep));
+        }
+        page.current = None;
+        assert!(matches!(timing.observe(&id, page.clone(), 1000, 512000, now + Duration::from_secs(511)), Keep));
+        assert!(matches!(timing.observe(&id, page.clone(), 3000, 512000, now + Duration::from_secs(513)), Fallback));
+        page.current = Some(1);
+        let Show(rows) = timing.observe(&id, page, 3500, 512000, now + Duration::from_secs(514)) else {
+            panic!("failed recovery")
+        };
+        assert_eq!(rows[1]["startMs"], 3500);
+        assert!(rows.windows(2).all(|pair| pair[0]["startMs"].as_u64() <= pair[1]["startMs"].as_u64()));
+    }
+    samples.sort_unstable();
+    println!("WAVES PERF 256-line updates n={} p50={}us p95={}us", samples.len(),
+        samples[samples.len()/2], samples[samples.len()*95/100]);
 }
