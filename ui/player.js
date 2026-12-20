@@ -10,8 +10,13 @@ function clock(ms) {
 }
 
 function estimateCues(words, duration) {
+  // Sung time follows syllables more than letters: "strength" is one beat,
+  // "ever" is two. Count vowel groups, with letters as a light tiebreak.
+  const weights = words.map(word => {
+    const syllables = word.toLowerCase().replace(/e\b/g, '').match(/[aeiouy]+/g)?.length || 1
+    return syllables + Math.sqrt(word.length) / 4
+  })
   // Leave room for a breath. A long instrumental break shouldn't stretch a word.
-  const weights = words.map(word => Math.sqrt(word.length))
   const total = weights.reduce((a,b) => a+b, 0)
   // Spotify can use the track end for every upcoming line until it observes
   // the next highlight. Limit those open-ended estimates to a few words/sec.
@@ -152,7 +157,9 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   const [classic, karaoke] = styleBar.querySelectorAll('button')
   const label = styleBar.querySelector('small')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
-  let wordMode = !sampleCues, playing = false, activeRow, cues, frame, lineStart, lineEnd
+  let wordMode = !sampleCues, playing = false, activeRow, cues, frame = 0, lineStart, lineEnd
+  // Playback clock for the word fill: the position at a tick and when it arrived.
+  let clockMs = 0, clockAt = 0, lastTick = 0, lastPaint = 0
   if (!sampleCues) {
     try { wordMode = localStorage.getItem('waves.lyrics.style') !== 'classic' } catch {}
   }
@@ -171,6 +178,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   selectStyle(wordMode, false)
 
   function clearWords() {
+    stopFill()
     if (activeRow) activeRow.textContent = activeRow.textContent
     activeRow = null
   }
@@ -180,13 +188,14 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       const fraction = (time - cues[i]) / Math.max(1, cues[i+1] - cues[i])
       const fill = continuous ? Math.max(0, Math.min(1, fraction)) : Number(fraction >= 0)
       const word = activeRow.children[i]
-      const value = (fill * 100).toFixed(1) + '%'
+      const value = Math.round(fill * 100) + '%'
       if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
     }
   }
 
+  function stopFill() { cancelAnimationFrame(frame); frame = 0 }
+
   function syncWords(ms) {
-    cancelAnimationFrame(frame)
     const line = lines[current]
     const row = lyrics.children[current]
     const sample = sampleCues?.(Math.max(0, current))
@@ -194,6 +203,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
     if (label.textContent !== description) label.textContent = description
     if (!wordMode || lyrics.hidden || !line || !row?.matches('p') ||
         panel.hidden || ['banner','art'].includes(document.documentElement.dataset.layout)) {
+      stopFill()
       clearWords()
       return
     }
@@ -205,9 +215,9 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       lineEnd = end
       const chunks = line.text.split(/(\s+)/)
       const words = chunks.filter(part => part && !/^\s+$/.test(part))
-      if (!words.length || end <= lineStart || row.textContent !== line.text) return
+      if (!words.length || end <= lineStart || row.textContent !== line.text) { stopFill(); return }
       const offsets = sample ?? estimateCues(words, end - lineStart)
-      if (offsets.length !== words.length + 1) return
+      if (offsets.length !== words.length + 1) { stopFill(); return }
       cues = offsets.map(t => Math.min(lineStart + t, end))
       activeRow = row
       row.replaceChildren(...chunks.map(part => {
@@ -218,17 +228,31 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       }))
     }
     const continuous = smooth.checked && !reducedMotion.matches
-    paintWords(ms, continuous)
-    if (!playing || dragging || !continuous || ms >= cues.at(-1)) return
-    // Interpolate only between playback ticks. A stalled host must stop the fill.
-    const start = performance.now()
-    function animate(now) {
-      const elapsed = Math.max(0, now - start)
-      if (elapsed > 150 || !activeRow.isConnected) return
-      paintWords(ms + elapsed, true)
-      if (ms + elapsed < cues.at(-1)) frame = requestAnimationFrame(animate)
+    const now = performance.now()
+    lastTick = now
+    // Ticks arrive about ten times a second and a little unevenly. Keep one steady
+    // clock between them and only snap to a tick that disagrees by more than a
+    // frame or two, so the fill glides instead of nudging back and forth.
+    if (!frame || !playing || Math.abs(clockMs + now - clockAt - ms) > 60) { clockMs = ms; clockAt = now }
+    if (!playing || dragging || !continuous) {
+      stopFill()
+      paintWords(ms, continuous)
+      return
     }
-    frame = requestAnimationFrame(animate)
+    paintWords(clockMs + now - clockAt, true)
+    if (!frame) frame = requestAnimationFrame(animate)
+  }
+
+  // One frame loop per active line. It stops when ticks stop, so a stalled host
+  // freezes the fill instead of racing ahead.
+  function animate(now) {
+    frame = 0
+    if (!activeRow?.isConnected || !playing || now - lastTick > 400) return
+    const time = clockMs + now - clockAt
+    // About 30 redraws a second looks just as smooth for a text fill and halves
+    // the painting work. Whole percents skip redraws when nothing moved.
+    if (now - lastPaint >= 32) { lastPaint = now; paintWords(time, true) }
+    if (time < cues.at(-1)) frame = requestAnimationFrame(animate)
   }
 
   function position(ms, force = false) {
