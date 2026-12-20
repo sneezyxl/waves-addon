@@ -60,3 +60,12 @@ describe model emissions and need manual validation for sung durations.
 Tests use synthetic emissions. Waves does not include an acoustic model.
 Never substitute the twelve benchmark levels for phone probabilities.
 Neither probe affects live highlighting.
+
+## Tap-along reference
+
+While a benchmark records, tap any key (or click the lyrics) the moment each
+word starts in your ears. Each tap is saved as `[songMs, lineIndex]` in `taps`.
+Clicks don't seek during a recording. Taps carry human reaction time (often
+150-250 ms, fairly steady per person), so compare the spread of
+(highlight start - tap) rather than its raw median, or subtract the median
+tap delay measured on an easy, steady line first.

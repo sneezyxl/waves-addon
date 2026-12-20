@@ -233,3 +233,7 @@ html[data-still] #lyrics:not([hidden]) { animation:none }
 
 /* Lyric lines jump the song to that line when clicked (host.js). */
 #lyrics > p { cursor:pointer }
+
+/* Tap-along feedback during a timing benchmark (host.js). */
+#lyrics.tapped { animation:waves-tap .15s ease-out }
+@keyframes waves-tap { from { box-shadow:inset 3px 0 0 color-mix(in srgb,currentColor 70%,transparent) } to { box-shadow:none } }

@@ -77,9 +77,10 @@ function recorder() {
     window:{}, current:{...track,trackId:'a',durationMs:140858},
     anchor:{positionMs:0,playing:false,at:0}, performance:{now:()=>0},
     benchButton:{setAttribute(){},removeAttribute(){}}, appearance:{hidden:true},
-    lyrics:{hidden:false,replaceChildren(){}}, panel:{removeAttribute(){},toggleAttribute(){}},
+    lyrics:{hidden:false,replaceChildren(){},addEventListener(){},querySelector:()=>null,children:[],classList:{add(){},remove(){}}},
+    panel:{removeAttribute(){},toggleAttribute(){}},
     waiting:{}, library:{hidden:true}, idle:false, get:()=>({onchange(){}}),
-    document:{documentElement:{style:{setProperty(){}}}}, spotifyState:'on',
+    document:{documentElement:{style:{setProperty(){}}},addEventListener:(type,f)=>{ctx.keydown=f}}, spotifyState:'on',
     MutationObserver:class {observe(){} disconnect(){}}, activeSchedule:null,
     displayed:lines, replay:null, WavesTiming:T, notify:t=>notices.push(t),
     send:m=>messages.push(m), stopClock:()=>{ctx.anchor=null}, loadLines(){},
@@ -94,6 +95,7 @@ function recorder() {
     track:(changes={})=>deliver('track_updated',{...ctx.current,trackId:'b',durationMs:140000,...changes}),
     tick:positionMs=>deliver('timeline_tick',{trackId:ctx.current.trackId,playing:true,positionMs}),
     batch:()=>ctx.window.benchFrames({frames:[[-40,-50,2,[]]],ago:0}),
+    tap:()=>ctx.keydown({key:'j',timeStamp:0,preventDefault(){},stopImmediatePropagation(){}}),
     stop:()=>ctx.benchButton.onclick(), messages, notices,
     saves:()=>messages.filter(m=>m.startsWith('bench:save:')).map(m=>JSON.parse(m.slice(11)))
   }
@@ -105,6 +107,7 @@ function recorder() {
   r.repopulate()
   r.tick(500)
   r.batch()
+  r.tap()
   r.tick(139500)
   r.batch()
   r.track({trackId:'c',durationMs:141000})
@@ -114,6 +117,7 @@ function recorder() {
   assert.equal(r.saves()[0].stopReason,'repeat')
   assert.equal(r.saves()[0].track.durationMs,140000)
   assert.equal(r.saves()[0].lines.length,2)
+  assert.equal(r.saves()[0].taps.length,1)
   assert.equal(r.saves()[0].lastLines,undefined)
 }
 {

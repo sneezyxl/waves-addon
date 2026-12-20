@@ -412,15 +412,15 @@
     if (!current) return notify('Play a song first')
     if (pendingSave) return notify('Waiting for benchmark save')
     bench = {version: 2, corrections: [], batches: 0, schedules: [], revisions: [], frameFields: ['ms','voiceDb','bassDb','fluxDb','bandsDb'], track: {title: current.title, artist: current.artist, album: current.album,
-      durationMs: current.durationMs}, startedAtMs: Math.round(songNow()), frames: [], words: {}, mode: ''}
+      durationMs: current.durationMs}, startedAtMs: Math.round(songNow()), frames: [], words: {}, mode: '', taps: []}
     recordRevision(displayed)
     if (activeSchedule) bench.schedules.push(activeSchedule)
     if (!appearance.hidden) settings.click()
     benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
     send('bench:on')
-    benchLabel('Waiting for playback · press to stop')
+    benchLabel('Recording · tap any key as each word starts · press here to stop')
     benchButton.setAttribute('aria-pressed', 'true')
-    notify('Benchmark armed · waiting for Spotify audio')
+    notify('Recording: tap any key (or click the lyrics) as each word starts')
   }
   function stopBench(reason = 'manual', position = songNow()) {
     if (!bench) return
@@ -487,6 +487,24 @@
     }
   })
   benchButton.onclick = () => bench ? stopBench() : startBench()
+  // Tap along: while a benchmark records, tap any key (or click the lyrics) the
+  // moment each word starts in your ears. The taps are the reference the
+  // highlight is measured against. Times use the event's own timestamp.
+  function tap(e) {
+    if (!bench || panel.hidden) return false
+    const t = Math.round(songNow() - Math.max(0, performance.now() - e.timeStamp))
+    const row = lyrics.querySelector('p[aria-current]')
+    bench.taps.push([t, row ? [...lyrics.children].indexOf(row) : -1])
+    lyrics.classList.remove('tapped')
+    void lyrics.offsetWidth
+    lyrics.classList.add('tapped')
+    return true
+  }
+  document.addEventListener('keydown', e => {
+    if (!bench || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.key === 'Tab' || e.key === 'Escape') return
+    if (tap(e)) { e.preventDefault(); e.stopImmediatePropagation() }
+  }, true)
+  lyrics.addEventListener('pointerdown', e => { if (e.button === 0) tap(e) })
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.
@@ -841,7 +859,8 @@
   // lines Spotify hasn't reached yet can sit at the song's end.
   lyrics.addEventListener('click', e => {
     const row = e.target.closest?.('#lyrics > p')
-    if (!row || panel.hidden || getSelection()?.toString()) return
+    // While a benchmark records, clicks are taps, not seeks.
+    if (bench || !row || panel.hidden || getSelection()?.toString()) return
     const line = displayed[[...lyrics.children].indexOf(row)]
     if (!Number.isFinite(line?.startMs) || !current || line.startMs >= current.durationMs - 1000) return
     send(JSON.stringify({type:'player_seek',payload:{positionMs:Math.max(0, Math.round(line.startMs))}}))
