@@ -9,15 +9,72 @@ function clock(ms) {
   return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2,'0')
 }
 
-function estimateCues(words, duration) {
-  // Leave room for a breath. A long instrumental break shouldn't stretch a word.
-  const weights = words.map(word => Math.sqrt(word.length))
-  const total = weights.reduce((a,b) => a+b, 0)
-  // Spotify can use the track end for every upcoming line until it observes
-  // the next highlight. Limit those open-ended estimates to a few words/sec.
-  const end = Math.min(duration * .85, total * 520, 900 + words.length * 330)
-  let elapsed = 0
-  return [0, ...weights.map(weight => Math.round(end * (elapsed += weight) / total))]
+// Sung time follows syllables more than letters: "strength" is one beat,
+// "ever" is two. Count vowel groups.
+function syllables(word) {
+  return word.toLowerCase().replace(/[^a-z']/g, '').replace(/e\b/g, '').match(/[aeiouy]+/g)?.length || 1
+}
+
+const SHORT_WORDS = new Set(['a','an','the','to','of','in','on','at','and','or','but','for','i','it','is','my','me','you','your','we','be','so','do','im',"i'm"])
+
+// How long one word takes relative to others, from simple English phonetics.
+function weight(word) {
+  const bare = word.toLowerCase().replace(/[^a-z']/g, '')
+  let w = syllables(word)
+  if (SHORT_WORDS.has(bare)) w *= .6
+  // Long vowels and diphthongs hold; unstressed endings are quick.
+  w += .3 * (bare.match(/igh|oo|ee|ou|ow|ay|ey|ie|oa|ai|ea/g)?.length || 0)
+  if (/(er|en|ing|ly)$/.test(bare) && w > 1) w -= .15
+  if (/[!?]$/.test(word)) w *= 1.2
+  return w
+}
+
+// A pause after the word, in syllables, from its punctuation.
+function rest(word) {
+  if (/(\.\.\.|…|—|–| -)$/.test(word)) return 1
+  if (/[;:]$/.test(word)) return .7
+  if (/[,.]$/.test(word)) return .5
+  return 0
+}
+
+// Typical time per syllable for a song, from its timed lines: the median of
+// (gap to the next line / syllables in the line). Rap is fast, ballads slow.
+function songPace(lines, duration) {
+  const rates = []
+  lines.forEach((line, i) => {
+    const end = lines[i+1]?.startMs ?? duration
+    const count = line.text.split(/\s+/).filter(Boolean).reduce((n, w) => n + syllables(w), 0)
+    if (count && end > line.startMs) rates.push((end - line.startMs) / count)
+  })
+  rates.sort((a, b) => a - b)
+  return Math.max(140, Math.min(600, rates[Math.floor(rates.length / 2)] ?? 300))
+}
+
+// Start and end of each word within a line, in ms from the line start.
+// `pace` is ms per syllable for the song. The words get the time singing would
+// take; leftover time before the next line (a beat break) leaves the line lit
+// instead of crawling the last word across silence.
+function estimateCues(words, duration, pace = 300) {
+  const weights = words.map(weight)
+  const total = weights.reduce((a, b) => a + b, 0)
+  const lineRate = duration / Math.max(1, words.reduce((n, w) => n + syllables(w), 0))
+  const fast = lineRate < pace * .8
+  // Singers stretch the end of a line, less so in fast bars.
+  weights[weights.length - 1] *= fast ? 1.1 : 1.8
+  const rests = words.map((w, i) => i === words.length - 1 ? 0 : rest(w) * (fast ? .5 : 1))
+  const units = weights.reduce((a, b) => a + b, 0) + rests.reduce((a, b) => a + b, 0)
+  // Sing at about the song's pace, never past the line's slot.
+  const sung = Math.min(duration * .85, Math.max(400, (total + 1) * pace * 1.15))
+  const unit = sung / units
+  const starts = [], ends = []
+  let t = 0
+  words.forEach((_, i) => {
+    starts.push(Math.round(t))
+    t += weights[i] * unit
+    ends.push(Math.round(t))
+    t += rests[i] * unit
+  })
+  return {starts, ends}
 }
 
 function makePlayer(send, drawScene = null, sampleCues = null) {
@@ -152,7 +209,9 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   const [classic, karaoke] = styleBar.querySelectorAll('button')
   const label = styleBar.querySelector('small')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
-  let wordMode = !sampleCues, playing = false, activeRow, cues, frame, lineStart, lineEnd
+  let wordMode = !sampleCues, playing = false, activeRow, starts, ends, frame = 0, lineStart, lineEnd, pace = 300
+  // Playback clock for the word fill: the position at a tick and when it arrived.
+  let clockMs = 0, clockAt = 0, lastTick = 0, lastPaint = 0
   if (!sampleCues) {
     try { wordMode = localStorage.getItem('waves.lyrics.style') !== 'classic' } catch {}
   }
@@ -171,44 +230,63 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   selectStyle(wordMode, false)
 
   function clearWords() {
+    stopFill()
     if (activeRow) activeRow.textContent = activeRow.textContent
     activeRow = null
   }
 
   function paintWords(time, continuous) {
     for (let i = 0; i < activeRow.children.length; i++) {
-      const fraction = (time - cues[i]) / Math.max(1, cues[i+1] - cues[i])
+      const fraction = (time - starts[i]) / Math.max(1, ends[i] - starts[i])
       const fill = continuous ? Math.max(0, Math.min(1, fraction)) : Number(fraction >= 0)
       const word = activeRow.children[i]
-      const value = (fill * 100).toFixed(1) + '%'
+      const value = Math.round(fill * 100) + '%'
       if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
     }
   }
 
+  function stopFill() { cancelAnimationFrame(frame); frame = 0 }
+
   function syncWords(ms) {
-    cancelAnimationFrame(frame)
     const line = lines[current]
     const row = lyrics.children[current]
     const sample = sampleCues?.(Math.max(0, current))
-    const description = !wordMode ? 'Line timing' : sample ? 'Sample cues' : 'Estimated timing'
+    const real = Array.isArray(line?.parts) && line.partsEstimated !== true
+    const description = !wordMode ? 'Line timing' : sample ? 'Sample cues' : real ? 'Word timing' : 'Estimated timing'
     if (label.textContent !== description) label.textContent = description
     if (!wordMode || lyrics.hidden || !line || !row?.matches('p') ||
         panel.hidden || ['banner','art'].includes(document.documentElement.dataset.layout)) {
+      stopFill()
       clearWords()
       return
     }
     // The Windows host can correct timestamps in place without replacing the rows.
     const end = lines[current+1]?.startMs ?? Number(seek.max)
-    if (activeRow !== row || lineStart !== line.startMs || lineEnd !== end) {
+    if (activeRow !== row || lineStart !== line.startMs || lineEnd !== end || row.dataset.parts !== String(real)) {
       clearWords()
       lineStart = line.startMs
       lineEnd = end
       const chunks = line.text.split(/(\s+)/)
       const words = chunks.filter(part => part && !/^\s+$/.test(part))
-      if (!words.length || end <= lineStart || row.textContent !== line.text) return
-      const offsets = sample ?? estimateCues(words, end - lineStart)
-      if (offsets.length !== words.length + 1) return
-      cues = offsets.map(t => Math.min(lineStart + t, end))
+      if (!words.length || end <= lineStart || row.textContent !== line.text) { stopFill(); return }
+      // Word times from the host (LRCLIB word sync) when they cover these words.
+      const parts = real && line.parts.length === words.length && line.parts.every(p => Number.isFinite(p.startMs))
+      let cue
+      if (sample) {
+        if (sample.length !== words.length + 1) { stopFill(); return }
+        cue = {starts: sample.slice(0, -1), ends: sample.slice(1)}
+      } else if (parts) {
+        const at = line.parts.map(p => p.startMs - lineStart)
+        const close = Math.min(end, line.endMs ?? end) - lineStart
+        cue = {starts: at, ends: at.map((t, i) => at[i+1] ?? close)}
+      } else {
+        cue = estimateCues(words, end - lineStart, pace)
+      }
+      starts = cue.starts.map(t => Math.min(lineStart + t, end))
+      ends = cue.ends.map(t => Math.min(lineStart + t, end))
+      row.dataset.parts = String(real)
+      // A soft edge hides estimate errors; real word times get a crisp one.
+      row.style.setProperty('--soft', parts ? '.04' : '.14')
       activeRow = row
       row.replaceChildren(...chunks.map(part => {
         if (!part || /^\s+$/.test(part)) return part
@@ -218,17 +296,31 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       }))
     }
     const continuous = smooth.checked && !reducedMotion.matches
-    paintWords(ms, continuous)
-    if (!playing || dragging || !continuous || ms >= cues.at(-1)) return
-    // Interpolate only between playback ticks. A stalled host must stop the fill.
-    const start = performance.now()
-    function animate(now) {
-      const elapsed = Math.max(0, now - start)
-      if (elapsed > 150 || !activeRow.isConnected) return
-      paintWords(ms + elapsed, true)
-      if (ms + elapsed < cues.at(-1)) frame = requestAnimationFrame(animate)
+    const now = performance.now()
+    lastTick = now
+    // Ticks arrive about ten times a second and a little unevenly. Keep one steady
+    // clock between them and only snap to a tick that disagrees by more than a
+    // frame or two, so the fill glides instead of nudging back and forth.
+    if (!frame || !playing || Math.abs(clockMs + now - clockAt - ms) > 60) { clockMs = ms; clockAt = now }
+    if (!playing || dragging || !continuous) {
+      stopFill()
+      paintWords(ms, continuous)
+      return
     }
-    frame = requestAnimationFrame(animate)
+    paintWords(clockMs + now - clockAt, true)
+    if (!frame) frame = requestAnimationFrame(animate)
+  }
+
+  // One frame loop per active line. It stops when ticks stop, so a stalled host
+  // freezes the fill instead of racing ahead.
+  function animate(now) {
+    frame = 0
+    if (!activeRow?.isConnected || !playing || now - lastTick > 400) return
+    const time = clockMs + now - clockAt
+    // About 30 redraws a second looks just as smooth for a text fill and halves
+    // the painting work. Whole percents skip redraws when nothing moved.
+    if (now - lastPaint >= 32) { lastPaint = now; paintWords(time, true) }
+    if (time < ends.at(-1)) frame = requestAnimationFrame(animate)
   }
 
   function position(ms, force = false) {
@@ -252,6 +344,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
 
   function setLines(value) {
     lines = value
+    pace = songPace(lines, Number(seek.max))
     styleBar.hidden = !lines.length
     lyrics.replaceChildren(...lines.map(line => {
       const row = document.createElement('p')

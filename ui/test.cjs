@@ -249,6 +249,15 @@ function hostTest() {
     check(!row.children.length && row.textContent===lines[0].text,'classic mode')
     document.documentElement.dataset.layout = 'banner'
     check(!get('#lyric-style').offsetHeight,'hidden on banner')
+    delete document.documentElement.dataset.layout
+    get('#lyric-style button:last-of-type').click()
+    send('lyrics_updated',{lines:[{startMs:20000,endMs:23000,text:'Hold this note',partsEstimated:false,
+      parts:[{startMs:20000,text:'Hold '},{startMs:20200,text:'this '},{startMs:20400,text:'note'}]},{startMs:30000,text:'Next'}]})
+    tick(20500)
+    const held = get('#lyrics p[aria-current]')
+    const heldFill = i => parseFloat(held.children[i].style.getPropertyValue('--fill'))
+    check(get('#lyric-style small').textContent==='Word timing' && heldFill(1)===100 &&
+      heldFill(2)>0 && heldFill(2)<10,'word timing from the host holds a long note')
     document.title='PASS'
   } catch (e) { document.title='FAIL '+e.message }
 }
