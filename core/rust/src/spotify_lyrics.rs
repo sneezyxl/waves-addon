@@ -39,15 +39,43 @@ pub struct Timing {
     track: String, lines: Vec<String>, times: Vec<Option<u64>>, current: Option<usize>,
     // When Spotify's lines last changed, and when Waves first saw a new song with old lines.
     lines_at: Option<Instant>, switch_at: Option<Instant>,
+    missing_since: Option<Instant>, fallback: bool,
 }
 
 // Spotify's page and Windows' media info change songs within a few seconds of each other.
 const SWITCH: Duration = Duration::from_secs(3);
 
+pub enum SyncUpdate { Keep, Show(Vec<Value>), Fallback }
+
 impl Timing {
     pub fn reset(&mut self) { *self = Timing::default(); }
 
-    pub fn active(&self) -> bool { !self.lines.is_empty() }
+    pub fn synced(&self, track: &str) -> bool {
+        self.track == track && self.current.is_some() && !self.fallback
+    }
+
+    // A stationary highlight may be a long verse. Only a missing highlight
+    // triggers fallback, and only after the page has had time to settle.
+    pub fn observe(&mut self, track: &str, page: Page, position: u64, duration: u64, now: Instant) -> SyncUpdate {
+        let highlighted = page.current.is_some_and(|i| i < page.lines.len());
+        let rows = self.update(track, page, position, duration, now);
+        if self.track != track { return SyncUpdate::Keep; }
+        if highlighted {
+            self.missing_since = None;
+            let recovered = std::mem::take(&mut self.fallback);
+            return match rows {
+                Some(lines) => SyncUpdate::Show(lines),
+                None if recovered => SyncUpdate::Show(self.rows(duration)),
+                None => SyncUpdate::Keep,
+            };
+        }
+        let since = *self.missing_since.get_or_insert(now);
+        if !self.fallback && now.duration_since(since) >= GAP {
+            self.fallback = true;
+            return SyncUpdate::Fallback;
+        }
+        SyncUpdate::Keep
+    }
 
     // Returns the lines to send when anything the page shows changed.
     pub fn update(&mut self, track: &str, page: Page, position: u64, duration: u64, now: Instant) -> Option<Vec<Value>> {
@@ -63,7 +91,7 @@ impl Timing {
         if self.track != track || self.lines != page.lines {
             let lines_at = if self.lines != page.lines { Some(now) } else { self.lines_at };
             *self = Timing { track: track.to_owned(), times: vec![None; page.lines.len()], lines: page.lines,
-                current: None, lines_at, switch_at: None };
+                lines_at, ..Self::default() };
             changed = true;
         }
         if let Some(i) = page.current.filter(|i| *i < self.lines.len()) {
@@ -360,4 +388,27 @@ fn start_times_follow_the_highlight() {
     // A repeated song keeps its lines after a short wait.
     assert!(t.update("t4", other(), 0, 1000, at(40)).is_none());
     assert!(t.update("t4", other(), 0, 1000, at(44)).is_some());
+}
+
+#[test]
+fn missing_highlight_yields_once_and_recovers_even_on_the_same_line() {
+    use SyncUpdate::*;
+    let mut t = Timing::default();
+    let now = Instant::now();
+    let mut sample = |track: &str, current, seconds| {
+        let page = Page { lines: vec!["a".into(), "b".into(), "c".into()], current };
+        t.observe(track, page, seconds * 1000, 180000, now + Duration::from_secs(seconds))
+    };
+    assert!(matches!(sample("one", None, 0), Keep));
+    assert!(matches!(sample("one", None, 2), Fallback));
+    assert!(matches!(sample("one", None, 3), Keep));
+    assert!(matches!(sample("one", Some(0), 4), Show(_)));
+    assert!(matches!(sample("one", Some(0), 60), Keep));
+    assert!(matches!(sample("one", None, 61), Keep));
+    assert!(matches!(sample("one", Some(0), 62), Keep));
+    assert!(matches!(sample("one", None, 63), Keep));
+    assert!(matches!(sample("one", None, 65), Fallback));
+    assert!(matches!(sample("one", Some(0), 66), Show(_)));
+    assert!(t.synced("one"));
+    assert!(!t.synced("two"));
 }

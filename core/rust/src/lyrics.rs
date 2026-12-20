@@ -80,7 +80,8 @@ pub fn query(p:&Value) -> Option<String> {
         if s.len()>512 || (s.is_empty() && key!="album") { return None; }
         if !s.is_empty() { q.append_pair(name,s); }
     }
-    q.append_pair("duration",&((p["durationMs"].as_u64()?.saturating_add(500))/1000).to_string());
+    let seconds = p["durationMs"].as_u64()?.saturating_add(500) / 1000;
+    if (1..=3600).contains(&seconds) { q.append_pair("duration",&seconds.to_string()); }
     Some(format!("/api/get?{}",q.finish()))
 }
 
@@ -88,23 +89,85 @@ pub fn event(id:&str,lines:Vec<Value>) -> Value {
     json!({"type":"lyrics_updated","payload":{"trackId":id,"lines":lines}})
 }
 
+fn normalized(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<Vec<Value>> {
+    let exact = fetch(path)?;
+    if exact["instrumental"] == true { return Some(vec![]); }
+    let rows = parse(exact["syncedLyrics"].as_str().unwrap_or(""));
+    if !rows.is_empty() { return Some(rows); }
+
+    // One album-independent search after a miss or unsynced result. Never
+    // retry network failures/rate limits or guess a version without duration.
+    let query = path.strip_prefix("/api/get?")?;
+    let fields: std::collections::HashMap<_,_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+    let Some(seconds) = fields.get("duration").and_then(|s| s.parse::<f64>().ok()) else {
+        return Some(vec![]);
+    };
+    let title = fields.get("track_name")?;
+    let artist = fields.get("artist_name")?;
+    let mut search = url::form_urlencoded::Serializer::new(String::new());
+    search.append_pair("track_name", title).append_pair("artist_name", artist);
+    let results = fetch(&format!("/api/search?{}", search.finish()))?;
+    let (title, artist) = (normalized(title), normalized(artist));
+    let mut best = Vec::new();
+    let mut distance = f64::INFINITY;
+    for item in results.as_array().into_iter().flatten().take(20) {
+        let Some(duration) = item["duration"].as_f64() else { continue };
+        let delta = (duration - seconds).abs();
+        if delta > 2.0 || delta >= distance || item["instrumental"] == true ||
+            normalized(item["trackName"].as_str().unwrap_or("")) != title ||
+            normalized(item["artistName"].as_str().unwrap_or("")) != artist { continue; }
+        let lines = parse(item["syncedLyrics"].as_str().unwrap_or(""));
+        if !lines.is_empty() {
+            best = lines;
+            distance = delta;
+        }
+    }
+    Some(best)
+}
+
+// Keep a playlist in memory without retaining a JSON object tree per song.
+// At most 8 MiB of encoded rows plus bounded lookup keys and container overhead.
+const SONGS: usize = 128;
+const MAX_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+struct Cache(std::collections::VecDeque<(String, Box<[u8]>)>);
+
+impl Cache {
+    fn resolve(&mut self, path: String, fetch: impl FnMut(&str) -> Option<Value>) -> Option<Vec<Value>> {
+        if let Some(index) = self.0.iter().position(|(key, _)| key == &path) {
+            let entry = self.0.remove(index)?;
+            if let Ok(rows) = serde_json::from_slice(&entry.1) {
+                self.0.push_back(entry);
+                return Some(rows);
+            }
+        }
+        let rows = lookup(&path, fetch)?;
+        if !rows.is_empty() {
+            if let Ok(bytes) = serde_json::to_vec(&rows) {
+                if bytes.len() <= MAX_BYTES {
+                    if self.0.len() == SONGS { self.0.pop_front(); }
+                    self.0.push_back((path, bytes.into_boxed_slice()));
+                }
+            }
+        }
+        Some(rows)
+    }
+}
+
 pub fn start(proxy:tao::event_loop::EventLoopProxy<crate::Action>)
     -> std::sync::mpsc::SyncSender<(u64,String,String)> {
     let (tx,rx)=std::sync::mpsc::sync_channel::<(u64,String,String)>(4);
     std::thread::spawn(move || {
-        let mut cache:Option<(String,Vec<Value>)>=None;
+        let mut cache = Cache::default();
         while let Ok(mut job)=rx.recv() {
             while let Ok(newer)=rx.try_recv() { job=newer; }
             let (epoch,id,path)=job;
-            let lines=if let Some((_,lines))=cache.as_ref().filter(|(k,_)|k==&path) {
-                Some(lines.clone())
-            } else {
-                get(&path).map(|data| {
-                    let rows=parse(data["syncedLyrics"].as_str().unwrap_or(""));
-                    cache=Some((path,rows.clone()));
-                    rows
-                })
-            };
+            let lines = cache.resolve(path, get);
             let _=proxy.send_event(crate::Action::Lyrics(epoch,id,lines));
         }
     });
@@ -121,4 +184,70 @@ fn lyric_contract_and_order() {
     assert!(parse("[9999999999999999999:00]x").is_empty());
     let path=query(&json!({"title":"a&b","artist":"A+B","album":"","durationMs":12500})).unwrap();
     assert!(path.contains("a%26b") && path.contains("A%2BB") && path.ends_with("duration=13"));
+}
+
+#[test]
+fn search_ignores_album_but_checks_artist_version_and_duration() {
+    let path = query(&json!({"title":"A&B","artist":"A+B","album":"Deluxe","durationMs":120000})).unwrap();
+    let candidate = |title: &str, artist: &str, duration: f64, text: &str| json!({
+        "trackName":title,"artistName":artist,"duration":duration,"syncedLyrics":format!("[00:03]{text}")
+    });
+    let rows = lookup(&path, |url| {
+        if url == path.as_str() { return Some(json!({"plainLyrics":"untimed"})); }
+        assert_eq!(url, "/api/search?track_name=A%26B&artist_name=A%2BB");
+        Some(json!([
+            candidate("A&B","A+B",122.0,"close"),
+            candidate("A&B","A+B",117.9,"too short"),
+            candidate("A&B (Live)","A+B",120.0,"live"),
+            candidate("A&B","Other",120.0,"cover"),
+            candidate(" a&b ","a+b",120.3,"best")
+        ]))
+    }).unwrap();
+    assert_eq!(rows, parse("[00:03]best"));
+}
+
+#[test]
+fn misses_retry_successes_cache_and_errors_stop() {
+    let mut cache = Cache::default();
+    let path = "/api/get?track_name=a&artist_name=b&duration=60";
+    assert!(cache.resolve(path.into(), |url| { assert_eq!(url, path); None }).is_none());
+    assert!(cache.resolve(path.into(), |url| {
+        assert_eq!(url, path);
+        Some(json!({"instrumental":true}))
+    }).unwrap().is_empty());
+    let mut count = 0;
+    assert!(cache.resolve(path.into(), |_| { count += 1; Some(Value::Null) }).unwrap().is_empty());
+    assert_eq!(count, 2);
+    let rows = cache.resolve(path.into(), |url| {
+        assert_eq!(url, path);
+        Some(json!({"syncedLyrics":"[00:01]ok"}))
+    }).unwrap();
+    assert_eq!(rows, parse("[00:01]ok"));
+    assert_eq!(cache.resolve(path.into(), |_| panic!("cache miss")), Some(rows));
+}
+
+#[test]
+fn playlist_cache_refreshes_hits_and_evicts_the_least_recent_song() {
+    let mut cache = Cache::default();
+    let song = |i: usize| format!("/api/get?track_name=song{i}&artist_name=band&duration=120");
+    for i in 0..128 {
+        cache.resolve(song(i), |_| Some(json!({"syncedLyrics":format!("[00:01]song{i}")}))).unwrap();
+    }
+    for i in 0..100 {
+        let hit = cache.resolve(song(i), |_| panic!("unnecessary network request")).unwrap();
+        assert_eq!(hit[0]["text"], format!("song{i}"));
+    }
+    cache.resolve(song(128), |_| Some(json!({"syncedLyrics":"[00:01]new"}))).unwrap();
+    assert_eq!(cache.0.len(), 128);
+    assert_eq!(cache.resolve(song(0), |_| panic!("recent song evicted")), Some(parse("[00:01]song0")));
+    assert!(cache.resolve(song(100), |_| None).is_none());
+}
+
+#[test]
+fn oversized_lyrics_are_returned_but_not_retained() {
+    let mut cache = Cache::default();
+    let lrc = format!("[00:01]{}\n", "x".repeat(1000)).repeat(70);
+    let rows = cache.resolve("large".into(), |_| Some(json!({"syncedLyrics":lrc}))).unwrap();
+    assert_eq!(rows.len(), 70);
+    assert!(cache.0.is_empty());
 }
