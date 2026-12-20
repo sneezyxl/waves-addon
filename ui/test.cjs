@@ -245,6 +245,18 @@ function hostTest() {
     check(!row.children.length && get('#lyrics p[aria-current]').textContent==='Again','next line')
     tick(12000)
     check(fill(3)===0,'rewound')
+    // Heard syllable starts from the Windows host replace the estimates.
+    lines[1].startMs = 20000
+    tick(12100)
+    tick(13400)
+    check(fill(1)>0,'estimated second word')
+    tick(12100)
+    send('voice_activity',{onsetsMs:[12000,13500],voiced:true,positionMs:12100})
+    tick(13400)
+    check(fill(1)===0 && get('#lyric-style small').textContent==='Following the vocals','waits for the sung word')
+    tick(13600)
+    check(fill(1)>0 && fill(1)<100 && fill(2)===0,'word starts when sung')
+    lines[1].startMs = 12550
     get('#lyric-style button').click()
     check(!row.children.length && row.textContent===lines[0].text,'classic mode')
     document.documentElement.dataset.layout = 'banner'
