@@ -711,7 +711,14 @@
     if (lines.length && displayed.length === lines.length &&
         lyrics.childElementCount === lines.length && lyrics.firstElementChild.matches('p') &&
         lines.every((line, i) => line.text === displayed[i].text)) {
-      lines.forEach((line, i) => { displayed[i].startMs = line.startMs })
+      lines.forEach((line, i) => {
+        const row = displayed[i]
+        row.startMs = line.startMs
+        for (const key of ['endMs', 'parts', 'partsEstimated']) {
+          if (key in line) row[key] = line[key]
+          else delete row[key]
+        }
+      })
       if (anchor && !anchor.playing) receive({type:'timeline_tick', payload:anchor})
       return
     }

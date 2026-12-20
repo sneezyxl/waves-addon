@@ -43,7 +43,8 @@ pub struct Timing {
     lines_at: Option<Instant>, switch_at: Option<Instant>,
     missing_since: Option<Instant>, fallback: bool,
     // LRCLIB's timed lines for this track, and their times matched to Spotify's lines.
-    reference: Option<(String, Vec<(u64, String)>)>, matched: Option<Vec<Option<u64>>>,
+    // Each reference row keeps its word timing (parts, endMs) when LRCLIB has it.
+    reference: Option<(String, Vec<(u64, String)>, Vec<Value>)>, matched: Option<Vec<Option<usize>>>,
     sent: Vec<Value>,
 }
 
@@ -59,8 +60,8 @@ impl Timing {
     // replace the ones Waves sees, so lines start and end on time instead of after
     // Spotify's highlight, and the next line's start is known before it is reached.
     pub fn set_reference(&mut self, track: &str, rows: &[Value], duration: u64) -> Option<Vec<Value>> {
-        let rows = rows.iter().filter_map(|r| Some((r["startMs"].as_u64()?, r["text"].as_str()?.to_owned()))).collect();
-        self.reference = Some((track.to_owned(), rows));
+        let (rows, extra) = rows.iter().filter_map(|r| Some(((r["startMs"].as_u64()?, r["text"].as_str()?.to_owned()), r.clone()))).unzip();
+        self.reference = Some((track.to_owned(), rows, extra));
         if self.track != track { return None; }
         self.rematch();
         self.emit(duration)
@@ -68,7 +69,7 @@ impl Timing {
 
     fn rematch(&mut self) {
         self.matched = match &self.reference {
-            Some((t, rows)) if *t == self.track => align(&self.lines, rows),
+            Some((t, rows, _)) if *t == self.track => align_index(&self.lines, rows),
             _ => None,
         };
     }
@@ -130,7 +131,7 @@ impl Timing {
         }
         if self.track != track || self.lines != page.lines {
             let lines_at = if self.lines != page.lines { Some(now) } else { self.lines_at };
-            let reference = self.reference.take().filter(|(t, _)| t == track);
+            let reference = self.reference.take().filter(|(t, _, _)| t == track);
             *self = Timing { track: track.to_owned(), times: vec![None; page.lines.len()], lines: page.lines,
                 lines_at, reference, ..Self::default() };
             self.rematch();
@@ -154,14 +155,19 @@ impl Timing {
         let end = if duration > 0 { duration } else { 24 * 3600 * 1000 };
         // LRCLIB's times when they match, otherwise the times Waves saw Spotify highlight.
         let shifted: Vec<Option<u64>>;
+        let mut shift = 0;
+        let empty = (vec![], vec![]);
+        let (reference, extra) = self.reference.as_ref().map(|(_, r, e)| (r, e)).unwrap_or((&empty.0, &empty.1));
         let times = match &self.matched {
             Some(m) => {
-                let shift = self.offset(m);
-                shifted = m.iter().map(|t| t.map(|t| (t as i64 + shift).max(0) as u64)).collect();
+                let lrc: Vec<Option<u64>> = m.iter().map(|j| j.map(|j| reference[j].0)).collect();
+                shift = self.offset(&lrc);
+                shifted = lrc.iter().map(|t| t.map(|t| (t as i64 + shift).max(0) as u64)).collect();
                 &shifted
             }
             None => &self.times,
         };
+        let moved = |ms: &Value| ms.as_u64().map(|t| json!((t as i64 + shift).max(0) as u64));
         // Each known timestamp closes one gap. Advance through the known
         // times just once, including after a seek over many unseen lines.
         let mut known = times.iter().enumerate()
@@ -180,7 +186,16 @@ impl Timing {
                 Some((right, at)) => base + (at - base) * (index - left) as u64 / (right - left) as u64,
                 None => end,
             };
-            out.push(json!({"startMs": start.min(end), "text": text}));
+            let mut row = json!({"startMs": start.min(end), "text": text});
+            // LRCLIB's word timing for this line, moved the same way as its start.
+            if let Some(source) = self.matched.as_ref().and_then(|m| m[i]).map(|j| &extra[j]) {
+                if let Some(e) = moved(&source["endMs"]) { row["endMs"] = e; }
+                if let Some(parts) = source["parts"].as_array() {
+                    row["parts"] = parts.iter().map(|p| json!({"startMs": moved(&p["startMs"]), "text": p["text"]})).collect();
+                    row["partsEstimated"] = json!(false);
+                }
+            }
+            out.push(row);
         }
         out
     }
@@ -202,9 +217,15 @@ fn same_line(a: &[String], b: &[String]) -> bool {
 // Match Spotify's lines to LRCLIB's in order (longest common subsequence). Returns
 // LRCLIB's start time for each Spotify line it matched, or None when too few match to
 // trust it.
+#[cfg(test)]
 pub fn align(lines: &[String], reference: &[(u64, String)]) -> Option<Vec<Option<u64>>> {
+    align_index(lines, reference).map(|m| m.into_iter().map(|j| j.map(|j| reference[j].0)).collect())
+}
+
+// Same match, as the index of the LRCLIB row for each Spotify line.
+fn align_index(lines: &[String], reference: &[(u64, String)]) -> Option<Vec<Option<usize>>> {
     let a: Vec<Vec<String>> = lines.iter().map(|l| words(l)).collect();
-    let b: Vec<(u64, Vec<String>)> = reference.iter().map(|(t, l)| (*t, words(l))).filter(|(_, w)| !w.is_empty()).collect();
+    let b: Vec<(usize, Vec<String>)> = reference.iter().enumerate().map(|(j, (_, l))| (j, words(l))).filter(|(_, w)| !w.is_empty()).collect();
     let (n, m) = (a.len(), b.len());
     if n == 0 || m == 0 { return None; }
     let mut dp = vec![vec![0u32; m + 1]; n + 1];
@@ -582,4 +603,21 @@ fn lrclib_times_line_up_with_spotify_lines() {
     assert_eq!(starts, [1000, 3000, 4000, 5000, 9000]);
     // Following Spotify's highlight changes nothing while LRCLIB's times hold.
     assert!(t.update("t1", Page { lines, current: Some(1) }, 3100, 9000, Instant::now()).is_none());
+}
+#[test]
+fn word_timing_follows_matched_lines() {
+    let mut t = Timing::default();
+    let page = Page { lines: vec!["one two".into(), "three four".into(), "five six".into(), "seven".into()], current: Some(0) };
+    t.update("t1", page.clone(), 1000, 9000, Instant::now());
+    let rows = vec![
+        json!({"startMs":1000,"text":"one two","endMs":1800,"parts":[{"startMs":1000,"text":"one "},{"startMs":1400,"text":"two"}]}),
+        json!({"startMs":2000,"text":"three four"}),
+        json!({"startMs":3000,"text":"five six"}),
+        json!({"startMs":4000,"text":"seven"}),
+    ];
+    let out = t.set_reference("t1", &rows, 9000).unwrap();
+    assert_eq!(out[0]["parts"][1]["startMs"], 1400);
+    assert_eq!(out[0]["endMs"], 1800);
+    assert_eq!(out[0]["partsEstimated"], false);
+    assert!(out[1].get("parts").is_none());
 }
