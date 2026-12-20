@@ -257,7 +257,9 @@ function hostTest() {
     const held = get('#lyrics p[aria-current]')
     const heldFill = i => parseFloat(held.children[i].style.getPropertyValue('--fill'))
     check(get('#lyric-style small').textContent==='Word timing' && heldFill(1)===100 &&
-      heldFill(2)>0 && heldFill(2)<10,'word timing from the host holds a long note')
+      heldFill(2)>0 && heldFill(2)<100,'word timing from the host')
+    tick(20700)
+    check(heldFill(2)===100,'a sung word is lit through its held note')
     document.title='PASS'
   } catch (e) { document.title='FAIL '+e.message }
 }
