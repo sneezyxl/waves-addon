@@ -56,7 +56,7 @@ header button { width:34px; height:34px }
 button:disabled { opacity:.38; cursor:default }
 #lyrics { height:calc(176px + var(--lyrics-extra,0px)); padding:10px 0; font-size:14px }
 #lyrics { scrollbar-color:color-mix(in srgb,currentColor 32%,transparent) transparent; overflow-x:hidden }
-#lyrics :is(#fetchLyrics,#searchGenius) { width:auto; height:34px; padding:0 16px; border-radius:17px;
+#lyrics #fetchLyrics { width:auto; height:34px; padding:0 16px; border-radius:17px;
   color:var(--paper); background:var(--ink); margin:16px auto }
 #library #spotifySearch { margin-top:0; align-items:center }
 #spotifySearch input { min-width:0; flex:1; margin:0; height:34px; border-radius:16px;

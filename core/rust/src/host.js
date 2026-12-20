@@ -516,21 +516,7 @@
     lyrics.textContent = 'Looking for synced lyrics…'
     send('lyrics')
   }
-  function offerGenius() {
-    const button = document.createElement('button')
-    button.id = 'searchGenius'
-    button.type = 'button'
-    button.textContent = 'Search Genius ↗'
-    button.title = 'Open a browser search for this artist and song on Genius'
-    const id = current.trackId
-    button.onclick = () => send('genius:' + id)
-    lyrics.append(button)
-  }
-  window.lyricError = text => {
-    requested = false
-    lyrics.textContent = text
-    if (current && spotifyState === 'off') offerGenius()
-  }
+  window.lyricError = text => { requested = false; lyrics.textContent = text }
 
   // Reuse the adaptive theme with local album pixels only. No desktop capture.
   const sample = document.createElement('canvas')
@@ -588,7 +574,6 @@
     }
     displayed = lines
     receive(event)
-    if (!lines.length) offerGenius()
   }
   window.deliver = event => {
     if (!event) {
