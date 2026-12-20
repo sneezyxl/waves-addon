@@ -327,22 +327,27 @@
   const tabs = {browse:get('#browse'), liked:get('#liked'), lists:get('#lists')}
   const titles = {browse:'Browse', liked:'Liked Songs', lists:'Playlists'}
   let shelf = null
-  // List or grid, kept for the whole session (and across restarts where storage works).
+  // List or grid follows Waves' size: a list when narrow, tiles once it's wide. The button
+  // overrides that; picking what the size would pick anyway goes back to automatic.
   const look = get('#shelfLook')
-  let grid = false
-  try { grid = localStorage.getItem('wavesShelfLook') === 'grid' } catch {}
+  let manual = null
+  try { manual = localStorage.getItem('wavesShelfLook') } catch {}
+  const autoLook = () => document.documentElement.dataset.layout === 'wide' ? 'grid' : 'list'
+  const effective = () => manual || autoLook()
   function paintLook() {
-    results.dataset.look = grid ? 'grid' : 'list'
-    look.textContent = grid ? '☰' : '▦'
-    look.title = look.ariaLabel = grid ? 'Show as a list' : 'Show as a grid'
-  }
-  look.onclick = () => {
-    grid = !grid
-    try { localStorage.setItem('wavesShelfLook', grid ? 'grid' : 'list') } catch {}
-    paintLook()
+    const now = effective()
+    results.dataset.look = now
+    look.textContent = now === 'grid' ? '☰' : '▦'
+    look.title = look.ariaLabel = now === 'grid' ? 'Show as a list' : 'Show as a grid'
     if (shelf && nearEnd()) loadMore()
   }
-  paintLook()
+  look.onclick = () => {
+    const next = effective() === 'grid' ? 'list' : 'grid'
+    manual = next === autoLook() ? null : next
+    try { manual ? localStorage.setItem('wavesShelfLook', manual) : localStorage.removeItem('wavesShelfLook') } catch {}
+    paintLook()
+  }
+  new MutationObserver(paintLook).observe(document.documentElement, {attributes:true, attributeFilter:['data-layout']})
   function leaveShelf() {
     shelf = null
     look.hidden = true
@@ -404,6 +409,7 @@
     return results.scrollTop + results.clientHeight >= results.scrollHeight - 96
   }
   results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
+  paintLook()
   window.shelfItems = r => {
     if (library.hidden || !shelf || r.view !== shelf.view) return
     shelf.loading = false
