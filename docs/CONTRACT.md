@@ -1,6 +1,6 @@
 # JSON IPC contract
 
-Each message is a single JSON object with a string `type` and an object `payload`. Each line below is a separate mock message. Field names and types are required. Transport and framework choices remain open.
+Each message is a single JSON object with a string `type` and an object `payload`. Each line in a JSONL block is a separate mock message. Fields are required unless marked optional. Transport and framework choices remain open.
 
 ## Backend → Frontend events
 
@@ -14,8 +14,59 @@ Each message is a single JSON object with a string `type` and an object `payload
 
 - Core assigns a string `trackId` for each track change. UI clears previous lyrics and timing on change and ignores stale IDs. Artwork is a URL string or null.
 - Times are nonnegative integer milliseconds. Lyric lines are ordered by start time. An empty array means no synced lyrics.
-- A lyric line may also carry optional karaoke timing. `endMs` is when the line's last sound ends (at least `startMs`). `parts` is an ordered array of `{"startMs":n,"text":"..."}` objects, one per word or syllable, whose `text` values joined together equal the line's `text` (spaces stay with the preceding part). Part times never decrease and lie between the line's `startMs` and `endMs`. `partsEstimated` is `true` when core spread the parts evenly across the line instead of reading real word or syllable timing. Example line: `{"startMs":12000,"endMs":13600,"text":"The tide rolls in","parts":[{"startMs":12000,"text":"The "},{"startMs":12400,"text":"tide "},{"startMs":12800,"text":"rolls "},{"startMs":13200,"text":"in"}],"partsEstimated":true}`. UI must keep working when these fields are missing and may ignore them.
 - DJ state is one of `idle`, `preparing`, `speaking` or `error`.
+
+### Optional word and syllable timing
+
+Each line in `lyrics_updated.payload.lines` still requires only `startMs` and `text`. All times are absolute positions in the track, in milliseconds. Core may add these fields independently for each line.
+
+- `endMs` marks the exclusive end of the last sung sound and must be later than `startMs`. Omit it when unknown. The next line's start may follow a long pause and does not establish when singing stopped.
+- `parts` is a nonempty array of words or syllables. Each part has a `startMs` and nonempty `text`. Starts are nondecreasing, at or after the line start and strictly before `endMs` when present. Concatenating the texts without a separator must reproduce the line exactly. Keep spaces after a word with that word.
+- `partsEstimated` applies only to `parts`. Set it to `true` if core inferred any part start. With supplied timestamps it is `false` or omitted. If only a line start is available, omit all three fields.
+
+The UI may ignore these fields. If part timing is absent or invalid, keep the line and use line highlighting. A karaoke UI can follow supplied starts and use a subtle fill or line highlighting for estimates. Without a known end, the last part can stay highlighted until the active line changes or playback ends.
+
+Each `lyrics_updated` replaces the previous lines for that track, including timing. Apply corrections even when the text is unchanged and clear optional fields omitted from the replacement.
+
+This mock event mixes supplied word starts, estimated word starts, syllables with no known end and a plain line. At the example timeline position of 12,500 ms, the active word is “tide”.
+
+```json
+{
+  "type": "lyrics_updated",
+  "payload": {
+    "trackId": "t1",
+    "lines": [
+      {
+        "startMs": 12000, "endMs": 13600, "text": "The tide rolls in",
+        "parts": [
+          {"startMs": 12000, "text": "The "},
+          {"startMs": 12180, "text": "tide "},
+          {"startMs": 12850, "text": "rolls "},
+          {"startMs": 13200, "text": "in"}
+        ],
+        "partsEstimated": false
+      },
+      {
+        "startMs": 16000, "endMs": 18000, "text": "Over the water",
+        "parts": [
+          {"startMs": 16000, "text": "Over "},
+          {"startMs": 16667, "text": "the "},
+          {"startMs": 17333, "text": "water"}
+        ],
+        "partsEstimated": true
+      },
+      {
+        "startMs": 19000, "text": "Drifting",
+        "parts": [
+          {"startMs": 19000, "text": "Drift"},
+          {"startMs": 19350, "text": "ing"}
+        ]
+      },
+      {"startMs": 22000, "text": "Back to the shore"}
+    ]
+  }
+}
+```
 
 ## Frontend → Backend commands
 
