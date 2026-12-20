@@ -87,6 +87,8 @@ pub struct Layout {
     persist: bool,
     // Set when the page starts an edge drag, cleared when the button is released.
     pub sizing: bool,
+    // The drag holds the left or right edge only.
+    side: bool,
     // Lyrics were already requested during this drag.
     asked: bool,
     pub save_at: Option<Instant>,
@@ -98,7 +100,7 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, asked: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
@@ -120,7 +122,8 @@ impl Layout {
         self.natural + if self.grow { self.chosen.extra } else { 0. }
     }
 
-    pub fn start(&mut self) {
+    pub fn start(&mut self, side: bool) {
+        self.side = side;
         self.spring = None;
         self.sizing = true;
         self.asked = false;
@@ -189,7 +192,16 @@ impl Layout {
                 px(((self.natural + MAX_EXTRA) * tall).ceil().min(h)),
             ));
         }
-        if self.sizing { return; }
+        if self.spring.is_none() {
+            let (lo, hi, pin) = self.height_rule(tall, h);
+            let grow_up = anchor.is_some_and(|a| a.v.grows() < 0);
+            crate::native::set_height_rule(lo, hi, pin, grow_up);
+        }
+        if self.sizing {
+            // The content height follows the width the person is dragging to.
+            crate::native::enforce_height(window, self.side);
+            return;
+        }
         let Some(now) = crate::native::window_rect(window) else { return };
         // Move and resize together. The fixed edge never jumps between
         // WebView measurements, even when the panel grows up or left.
@@ -197,6 +209,20 @@ impl Layout {
         if to != now {
             crate::native::place_sized(window, to.left, to.top, to.width(), to.height());
         }
+    }
+
+    /// Physical height limits for an edge drag at `tall` (scale x zoom) on a work area `work_h`
+    /// high: (min, max, pin). Side drags with lyrics closed pin the height to the content, so
+    /// it follows the width; top and bottom drags can still pull lyrics open.
+    fn height_rule(&self, tall: f64, work_h: f64) -> (i32, i32, i32) {
+        let px = |css: f64| (css * tall).ceil().clamp(1., work_h.max(1.)) as i32;
+        if self.artwork_only {
+            let side = px(self.natural);
+            return (side, side, side);
+        }
+        let lo = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
+        let pin = if self.grow { 0 } else { px(self.natural) };
+        (px(lo), px(self.natural + MAX_EXTRA), pin)
     }
 
     // Record a size the person dragged to. Returns true when lyrics should open to fill it.
@@ -268,6 +294,20 @@ fn idle_springs_both_ways_into_the_docked_corner() {
     // Settled: the 88 px tile in the same corner.
     layout.spring = Some(((390, 228), Instant::now() - Duration::from_secs(1)));
     assert_eq!(layout.frame(1., work, Some(corner), work), Rect { left: 1832, top: 944, right: 1920, bottom: 1032 });
+}
+
+#[test]
+fn side_drags_follow_the_content_height() {
+    let mut layout = Layout::new(Chosen::default(), false);
+    layout.fit(252, false, 1.);
+    // Lyrics closed: a side drag pins the content height, top/bottom drags may pull taller.
+    assert_eq!(layout.height_rule(1.5, 1032.), (378, 1098.min(1032), 378));
+    layout.fit(328, true, 1.);
+    // Lyrics open: the pane absorbs the difference within its range.
+    assert_eq!(layout.height_rule(1., 1032.), (212, 808, 0));
+    layout.artwork_only = true;
+    layout.fit(88, false, 1.);
+    assert_eq!(layout.height_rule(1.25, 1032.), (110, 110, 110));
 }
 
 #[test]
