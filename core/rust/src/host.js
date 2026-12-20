@@ -316,15 +316,33 @@
   }
   let spotifyState = 'idle'
   let anchor = null, timer
-  function stopClock() { clearInterval(timer); anchor = null }
+  function stopClock() { clearInterval(timer); anchor = null; updateVoice(false) }
   function updateClock() {
     clearInterval(timer)
-    if (!artworkOnly && !lyrics.hidden && anchor?.playing && appearance.hidden && document.documentElement.dataset.layout !== 'banner') {
+    const running = !artworkOnly && !lyrics.hidden && anchor?.playing && appearance.hidden && document.documentElement.dataset.layout !== 'banner'
+    if (running) {
       timer = setInterval(() => {
         const positionMs = Math.min(current.durationMs, Math.round(anchor.positionMs + performance.now() - anchor.at))
         receive({type:'timeline_tick',payload:{trackId:current.trackId,playing:true,positionMs}})
       }, 100)
     }
+    updateVoice(running)
+  }
+  // Karaoke listens to Spotify's audio for sung syllables, only while words
+  // are filling on screen. Nothing is recorded or kept.
+  let listening = false, clockRunning = false
+  function updateVoice(running = clockRunning) {
+    clockRunning = !!running
+    const karaoke = get('#lyric-style button:last-of-type')?.getAttribute('aria-pressed') === 'true'
+    const want = clockRunning && karaoke && !get('#lyric-style').hidden
+    if (want !== listening) { listening = want; send(want ? 'voice:on' : 'voice:off') }
+  }
+  get('#lyric-style').addEventListener('click', () => setTimeout(updateVoice))
+  window.voiceActivity = ({ago, voiced}) => {
+    if (!current || !anchor?.playing) return
+    const now = anchor.positionMs + performance.now() - anchor.at
+    const onsetsMs = ago.map(a => Math.round(now - a))
+    receive({type:'voice_activity', payload:{trackId:current.trackId, onsetsMs, voiced, positionMs:Math.round(now)}})
   }
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only

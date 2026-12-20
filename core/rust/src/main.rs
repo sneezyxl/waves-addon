@@ -13,6 +13,7 @@ mod shelf;
 mod size;
 mod spots;
 mod spotify_lyrics;
+mod voice;
 mod worker;
 
 use media::{Control, Output};
@@ -48,6 +49,8 @@ enum Action {
     DialReady,
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
+    // Sung syllable starts heard in Spotify's audio, and whether a note is held.
+    Voice(voice::Report),
     Dock(native::Placement),
     // The app now in front (its exe name), or None when it can't be read.
     Front(Option<String>),
@@ -367,6 +370,11 @@ fn main() {
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
+    // Listens only while the page asks (karaoke lyrics showing and playing).
+    let voice_tx=(!smoke).then(|| {
+        let proxy=app.proxy.clone();
+        voice::start(move |report| { let _=proxy.send_event(Action::Voice(report)); })
+    });
     let search_tx=search::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
@@ -421,6 +429,7 @@ fn main() {
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
+                "voice:on" | "voice:off" => if let Some(tx)=&voice_tx { let _=tx.try_send(msg == "voice:on"); },
                 "lrclib:allow" => app.lrclib_ok = true,
                 "lrclib:deny" => { app.lrclib_ok = false; app.lrclib_asked = None; }
                 "lyrics" if !smoke => {
@@ -640,6 +649,10 @@ fn main() {
                     let opened=uri.is_some_and(|u| native::open_spotify(&u));
                     app.script(if opened { "notify('Opened in Spotify')" } else { "notify('Could not play that. Search again.')" });
                 }
+            }
+            Event::UserEvent(Action::Voice(report)) if app.ready && !app.hidden => {
+                app.script(&format!("window.voiceActivity && voiceActivity({})",
+                    serde_json::json!({"ago": report.onsets_ago, "voiced": report.voiced})));
             }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
             Event::UserEvent(Action::Key(c)) => app.command(c),

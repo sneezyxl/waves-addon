@@ -9,13 +9,15 @@ function clock(ms) {
   return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2,'0')
 }
 
+// Sung time follows syllables more than letters: "strength" is one beat,
+// "ever" is two. Count vowel groups.
+function syllables(word) {
+  return word.toLowerCase().replace(/e\b/g, '').match(/[aeiouy]+/g)?.length || 1
+}
+
 function estimateCues(words, duration) {
-  // Sung time follows syllables more than letters: "strength" is one beat,
-  // "ever" is two. Count vowel groups, with letters as a light tiebreak.
-  const weights = words.map(word => {
-    const syllables = word.toLowerCase().replace(/e\b/g, '').match(/[aeiouy]+/g)?.length || 1
-    return syllables + Math.sqrt(word.length) / 4
-  })
+  // Letters are a light tiebreak between words with the same syllable count.
+  const weights = words.map(word => syllables(word) + Math.sqrt(word.length) / 4)
   // Leave room for a breath. A long instrumental break shouldn't stretch a word.
   const total = weights.reduce((a,b) => a+b, 0)
   // Spotify can use the track end for every upcoming line until it observes
@@ -157,9 +159,15 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   const [classic, karaoke] = styleBar.querySelectorAll('button')
   const label = styleBar.querySelector('small')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
-  let wordMode = !sampleCues, playing = false, activeRow, cues, frame = 0, lineStart, lineEnd
+  let wordMode = !sampleCues, playing = false, activeRow, frame = 0, lineStart, lineEnd
   // Playback clock for the word fill: the position at a tick and when it arrived.
   let clockMs = 0, clockAt = 0, lastTick = 0
+  // Syllable starts for the active line. On Windows, Waves hears when each sung
+  // syllable starts in Spotify's audio: a heard start replaces the estimate, and
+  // a held note keeps the next syllable waiting until the singer moves on.
+  let syl = [], rhythm = [], wordFirst = [], heard = 0, sylEnd = 0, waitSince = 0
+  const voice = {track: null, at: -Infinity, voiced: false}
+  const following = () => voice.track === trackId && performance.now() - voice.at < 10000
   if (!sampleCues) {
     try { wordMode = localStorage.getItem('waves.lyrics.style') !== 'classic' } catch {}
   }
@@ -183,10 +191,55 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
     activeRow = null
   }
 
+  // Lay the remaining syllables out from `from` in their estimated rhythm,
+  // squeezed if needed so the line still finishes before the next one.
+  function shiftFrom(j, from) {
+    if (j >= syl.length) { sylEnd = Math.max(from, syl.at(-1) ?? from); return }
+    let total = 0
+    for (let k = j; k < syl.length; k++) total += rhythm[k]
+    const scale = Math.min(1, Math.max(0, lineEnd - from) / Math.max(1, total))
+    let t = from
+    for (let k = j; k < syl.length; k++) { syl[k] = t; t += rhythm[k] * scale }
+    sylEnd = Math.min(t, lineEnd)
+    waitSince = 0
+  }
+
+  function hearOnset(t) {
+    if (!activeRow || heard >= syl.length || t < lineStart - 200 || t > lineEnd) return
+    // Far earlier than the next syllable could start: an instrument, not the voice.
+    const early = Math.max(120, (heard ? rhythm[heard-1] : 300) * .6)
+    if (t < syl[heard] - early) return
+    syl[heard] = t
+    heard++
+    shiftFrom(heard, t + rhythm[heard-1])
+  }
+
+  // The estimate says the next syllable is due, but nobody has sung it yet.
+  function hold(now) {
+    if (!following() || heard >= syl.length || now <= syl[heard]) return
+    waitSince ||= now
+    const left = syl.length - heard
+    // Silence for a while means a missed start, and the line must still fit.
+    if ((!voice.voiced && now - waitSince > 400) || lineEnd - now < left * 90) {
+      heard++
+      waitSince = 0
+      return
+    }
+    const since = waitSince
+    shiftFrom(heard, now)
+    waitSince = since
+  }
+
   function paintWords(time, continuous) {
+    if (continuous && playing && !dragging) hold(time)
     for (let i = 0; i < activeRow.children.length; i++) {
-      const fraction = (time - cues[i]) / Math.max(1, cues[i+1] - cues[i])
-      const fill = continuous ? Math.max(0, Math.min(1, fraction)) : Number(fraction >= 0)
+      let done = 0
+      const first = wordFirst[i], last = wordFirst[i+1]
+      for (let j = first; j < last; j++) {
+        const end = j + 1 < syl.length ? syl[j+1] : sylEnd
+        done += Math.max(0, Math.min(1, (time - syl[j]) / Math.max(1, end - syl[j])))
+      }
+      const fill = continuous ? done / (last - first) : Number(time >= syl[first])
       const word = activeRow.children[i]
       const value = (fill * 100).toFixed(1) + '%'
       if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
@@ -199,7 +252,8 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
     const line = lines[current]
     const row = lyrics.children[current]
     const sample = sampleCues?.(Math.max(0, current))
-    const description = !wordMode ? 'Line timing' : sample ? 'Sample cues' : 'Estimated timing'
+    const description = !wordMode ? 'Line timing' : sample ? 'Sample cues' :
+      following() ? 'Following the vocals' : 'Estimated timing'
     if (label.textContent !== description) label.textContent = description
     if (!wordMode || lyrics.hidden || !line || !row?.matches('p') ||
         panel.hidden || ['banner','art'].includes(document.documentElement.dataset.layout)) {
@@ -218,7 +272,19 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       if (!words.length || end <= lineStart || row.textContent !== line.text) { stopFill(); return }
       const offsets = sample ?? estimateCues(words, end - lineStart)
       if (offsets.length !== words.length + 1) { stopFill(); return }
-      cues = offsets.map(t => Math.min(lineStart + t, end))
+      const cues = offsets.map(t => Math.min(lineStart + t, end))
+      syl = []
+      wordFirst = []
+      words.forEach((word, i) => {
+        const n = sample ? 1 : syllables(word)
+        wordFirst.push(syl.length)
+        for (let k = 0; k < n; k++) syl.push(cues[i] + (cues[i+1] - cues[i]) * k / n)
+      })
+      wordFirst.push(syl.length)
+      sylEnd = cues.at(-1)
+      rhythm = syl.map((t, j) => (syl[j+1] ?? sylEnd) - t)
+      heard = 0
+      waitSince = 0
       activeRow = row
       row.replaceChildren(...chunks.map(part => {
         if (!part || /^\s+$/.test(part)) return part
@@ -250,7 +316,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
     if (!activeRow?.isConnected || !playing || now - lastTick > 400) return
     const time = clockMs + now - clockAt
     paintWords(time, true)
-    if (time < cues.at(-1)) frame = requestAnimationFrame(animate)
+    if (time < (following() ? lineEnd : sylEnd)) frame = requestAnimationFrame(animate)
   }
 
   function position(ms, force = false) {
@@ -303,6 +369,12 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       }
     } else if (p.trackId === trackId) {
       if (type === 'lyrics_updated') setLines(p.lines)
+      if (type === 'voice_activity') {
+        voice.track = trackId
+        voice.at = performance.now()
+        voice.voiced = p.voiced
+        p.onsetsMs.forEach(hearOnset)
+      }
       if (type === 'timeline_tick') {
         playing = p.playing
         if (!dragging) position(p.positionMs)
