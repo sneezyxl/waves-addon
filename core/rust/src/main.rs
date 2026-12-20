@@ -176,7 +176,7 @@ impl Host {
         self.lyric_status = None;
         if self.dock.moving || self.layout.sizing || self.hidden { return; }
         let (Some(front), Some(anchor)) = (self.front.clone(), self.dock.anchor) else { return };
-        if self.spots.played(&spots::key(&front), anchor, self.look()) {
+        if self.spots.played(&spots::key(&front), anchor, self.look(), Instant::now()) {
             let name = front.trim_end_matches(".exe");
             self.script(&format!("notify({})", serde_json::json!(format!("Waves will keep this spot for {name}"))));
         }
