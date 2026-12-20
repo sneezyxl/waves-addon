@@ -284,6 +284,9 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       }
       starts = cue.starts.map(t => Math.min(lineStart + t, end))
       ends = cue.ends.map(t => Math.min(lineStart + t, end))
+      // A word lights up about as fast as it's sung, then stays lit through a held
+      // note or a pause, instead of crawling until the next word starts.
+      if (!sample) ends = ends.map((e, i) => Math.min(e, starts[i] + 90 + 130 * syllables(words[i])))
       row.dataset.parts = String(real)
       // A soft edge hides estimate errors; real word times get a crisp one.
       row.style.setProperty('--soft', parts ? '.04' : '.14')
