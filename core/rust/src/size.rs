@@ -81,7 +81,8 @@ pub struct Layout {
     natural: f64,
     pub grow: bool,
     pub artwork_only: bool,
-    pub spring: Option<(i32, Instant)>,
+    // Start size (physical width, height) and time of a panel or idle spring.
+    pub spring: Option<((i32, i32), Instant)>,
     zoom: f64,
     persist: bool,
     // Set when the page starts an edge drag, cleared when the button is released.
@@ -150,14 +151,26 @@ impl Layout {
     pub fn frame(&self, scale: f64, work: Rect, anchor: Option<Anchor>, now: Rect) -> Rect {
         let mut target = self.target(scale, (work.width() as u32, work.height() as u32));
         if let Some((from, start)) = self.spring {
-            // Opening or closing a panel stretches a little past the new height and settles.
-            // The anchor keeps the docked edge still, so only the free edge moves.
+            // Opening or closing a panel, or going idle, stretches a little past the new size
+            // and settles. The anchor keeps the docked edges still, so only free edges move.
             let t = start.elapsed().as_secs_f64();
-            let to = target.height as f64;
-            let current = to + crate::motion::RESIZE.offset(from as f64 - to, 0., t);
-            target.height = current.round().max(1.) as u32;
+            let ease = |from: i32, to: u32| {
+                let to = to as f64;
+                (to + crate::motion::RESIZE.offset(from as f64 - to, 0., t)).round().max(1.) as u32
+            };
+            target.width = ease(from.0, target.width);
+            target.height = ease(from.1, target.height);
         }
         crate::dock::fit((target.width as i32, target.height as i32), work, anchor, now)
+    }
+
+    /// Start a spring from the window's current size. The size limits are opened up for
+    /// its duration, so Windows doesn't hold the window at the old minimum on the way to a
+    /// smaller shape; the next settle without a spring sets them again.
+    pub fn spring_from(&mut self, window: &Window) {
+        let size = window.inner_size();
+        window.set_inner_size_constraints(WindowSizeConstraints::new(px(1.), px(1.), None, None));
+        self.spring = Some(((size.width as i32, size.height as i32), Instant::now()));
     }
 
     pub fn settle(&self, window: &Window, anchor: Option<Anchor>) {
@@ -237,6 +250,24 @@ fn screen_limits_do_not_replace_preferences() {
     layout.fit(228, false, 1.);
     layout.fit(424, true, 1.);
     assert_eq!(layout.target(1.25, (2560,1440)).height, 455);
+}
+
+#[test]
+fn idle_springs_both_ways_into_the_docked_corner() {
+    use crate::dock::Axis;
+    let work = Rect { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let corner = Anchor { monitor: (0, 0), h: Axis::End, v: Axis::End };
+    let mut layout = Layout::new(Chosen { width: 390., extra: 0. }, false);
+    layout.artwork_only = true;
+    layout.fit(88, false, 1.);
+    // Just started from the full player: still full size, already tucked in the corner.
+    layout.spring = Some(((390, 228), Instant::now()));
+    let start = layout.frame(1., work, Some(corner), work);
+    assert!((start.width() - 390).abs() <= 2 && (start.height() - 228).abs() <= 2, "{start:?}");
+    assert_eq!((start.right, start.bottom), (1920, 1032));
+    // Settled: the 88 px tile in the same corner.
+    layout.spring = Some(((390, 228), Instant::now() - Duration::from_secs(1)));
+    assert_eq!(layout.frame(1., work, Some(corner), work), Rect { left: 1832, top: 944, right: 1920, bottom: 1032 });
 }
 
 #[test]
