@@ -38,3 +38,15 @@ With Waves visible and lyrics open, press **Ctrl+Alt+F9**. The existing notifica
 - **Connection failed**, **rate limited**, **HTTP** and **response limit reached** indicate request problems. **Invalid response or timing** indicates unreadable data.
 
 The shortcut is global while Waves runs. If Windows reports a shortcut conflict, the other controls still work.
+
+## Offline Genius fragment experiment
+
+Run `cargo run --locked --manifest-path rust/Cargo.toml --example fragment_audit -- reference.json annotations.json` from core. Supply additional file pairs to compare more recordings. The example reads local files, emits one JSON report per pair to stdout and never calls a service or runs in Waves. Use authorized inputs, keep them outside the repository and supply all pages of referents for one recording together.
+
+The reference accepts `{"lines":[{"text":"Open the gate","startMs":1200}]}` or a numeric `start` in seconds. Annotations accept `{"response":{"referents":[{"id":1,"fragment":"Open"},{"id":2,"fragment":"the gate"}]}}` or a top-level `referents` array. Matching ignores case, punctuation and line breaks. Line numbers count nonempty tokenized lines. The tool rejects mixed song IDs when provided. Verify the recording yourself when identifiers are absent.
+
+A line counts toward `covered` only when every word position belongs to at least one uniquely placed fragment. `joined` counts covered lines requiring multiple fragments. `optimistic` also credits every possible repeat location, which can overstate coverage. `absentWords` counts reference word positions whose normalized word never appears in any fragment, even outside a matching span. `backwards` counts reversals in unique placement order. `matchedLines` uses only reference timestamps, never estimated times. This measures agreement with an existing text and cannot establish accuracy or reconstruct missing words independently.
+
+### Initial comparison
+
+An independent JavaScript pass over the [46 paired annotation and alignment files](https://github.com/ThisTemba/hamilton-motifs/tree/6a98bd3a6288beef2f1f115002efd4e81d2e6d95/data) found 1,715 of 3,436 lines fully covered, including 74 requiring multiple fragments. Crediting every possible repeat raised coverage to 2,315 lines. No track reached complete coverage. On 44 tracks at least one reference word never appeared in the fragments. The reference and fragments share a Genius text source. The alignment times are external estimates. This single cast recording tests placement, not catalog coverage, live API behavior or rights to redistribute lyrics. No third-party lyrics or credentials are bundled.
