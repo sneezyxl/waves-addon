@@ -251,3 +251,23 @@ fn oversized_lyrics_are_returned_but_not_retained() {
     assert_eq!(rows.len(), 70);
     assert!(cache.0.is_empty());
 }
+
+#[test]
+fn playlist_churn_stays_bounded() {
+    let mut cache = Cache::default();
+    let lrc = format!("[00:01]{}\n", "x".repeat(990)).repeat(62);
+    let mut samples = Vec::new();
+    for i in 0..512 {
+        let key = format!("/api/get?track_name={i}&artist_name=band&duration=120");
+        let rows = cache.resolve(key.clone(), |_| Some(json!({"syncedLyrics":lrc}))).unwrap();
+        let before = Instant::now();
+        let hit = cache.resolve(key, |_| panic!("unexpected network request")).unwrap();
+        samples.push(before.elapsed().as_micros());
+        assert_eq!(hit, rows);
+        assert_eq!(cache.0.len(), (i + 1).min(SONGS));
+        assert!(cache.0.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() <= 8 * 1024 * 1024);
+    }
+    samples.sort_unstable();
+    println!("WAVES PERF cache hits n={} p95={}us retained={} bytes", samples.len(),
+        samples[samples.len()*95/100], cache.0.iter().map(|(_, bytes)| bytes.len()).sum::<usize>());
+}

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Push-Location "$PSScriptRoot/rust"
 try {
-    cargo test --locked
+    cargo test --locked -- --show-output
     if ($LASTEXITCODE) { throw 'Rust tests failed' }
     cargo build --locked
     if ($LASTEXITCODE) { throw 'Rust build failed' }
