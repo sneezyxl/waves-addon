@@ -347,6 +347,11 @@
     if (bench.corrections.length < 32) bench.corrections.push({
       at:Math.round(songNow()), from:t.durationMs, to:p.durationMs
     })
+    // The next track update clears displayed before the repeat tick arrives.
+    // Keep the previous rows by reference until the new set is populated.
+    if (displayed.length) bench.lastLines = displayed
+    if (bench.frames.length && bench.frames.at(-1)[0] >= t.durationMs - 2000)
+      bench.beforeReset = {lines:displayed.length ? displayed : bench.lastLines, durationMs:t.durationMs}
     t.durationMs = p.durationMs
     return true
   }
@@ -375,7 +380,13 @@
     benchButton.removeAttribute('aria-pressed')
     data.stopReason = reason
     data.stoppedAtMs = Math.round(position)
-    data.lines = displayed.map(line => ({startMs: line.startMs, endMs: line.endMs, text: line.text,
+    const prior = reason === 'repeat' && data.beforeReset
+    const source = prior?.lines || (displayed.length ? displayed : data.lastLines) || []
+    if (prior) data.track.durationMs = prior.durationMs
+    delete data.beforeReset
+    delete data.lastLines
+    data.lines = source.map(line => ({startMs: line.startMs, endMs: line.endMs, text: line.text,
+      partsEstimated: line.partsEstimated,
       parts: Array.isArray(line.parts) ? line.parts.map(p => ({startMs: p.startMs, text: p.text})) : undefined}))
     try {
       data.plan = WavesTiming.learn(data)
@@ -847,6 +858,7 @@
     const {lines, trackId} = event.payload
     if (trackId !== current?.trackId) return
     requested = true
+    if (bench && displayed.length) bench.lastLines = displayed
     recordRevision(lines)
     const timingKey = plans.length && WavesTiming.key(current,lines)
     const cached = plans.length && plans.find(p => p.key === timingKey)
@@ -919,7 +931,8 @@
         const prior = Math.max(anchor?.positionMs || 0, bench.frames.at(-1)?.[0] || 0)
         if (p.positionMs >= current.durationMs) stopBench('ended',p.positionMs)
         else if (prior >= current.durationMs - 2000 && prior > p.positionMs + 2000 && p.positionMs < 1500)
-          stopBench('repeat',Math.min(current.durationMs, Math.max(prior,songNow())))
+          stopBench('repeat',Math.min(bench.beforeReset?.durationMs ?? current.durationMs, Math.max(prior,songNow())))
+        else if (bench.beforeReset && p.positionMs > 2000) delete bench.beforeReset
       }
       if (current?.durationMs > 0) {
         document.documentElement.style.setProperty('--waves-progress', Math.min(1, p.positionMs / current.durationMs).toFixed(4))

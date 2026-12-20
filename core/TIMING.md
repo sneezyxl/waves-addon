@@ -33,3 +33,30 @@ source "cached". Score vocal errors separately against hand-labelled timings
 for the same recording. Compare median and p95 absolute onset error and missed
 words across fast rap, sustained vocals, percussion-heavy and quiet passages.
 Do not treat simulated coverage as measured vocal accuracy.
+
+## Repeat recovery and vocal timing diagnostics
+
+When a duration correction changes the track ID near the end, the recorder
+retains the previous lyric rows and duration through the repeat tick. Use
+the offline probe for older V2 recordings that lost their lines on repeat:
+
+    node src/probe.js "path/to/benchmark.json" skate
+
+The probe uses the last line revision, checks every word index against the
+last schedule for that line, and reconstructs text with single spaces. It
+cannot restore original whitespace or missing provider metadata. It reports
+a candidate plan in memory and never modifies the original or installed cache.
+All reported times are milliseconds on the song clock. For words beginning
+with sk, st or sp, it looks for sustained high-band energy followed by a
+mid-band rise. The score is a ranking heuristic, not a probability.
+Check unrelated beats too. False positives are expected in a full mix.
+
+The separate align(words, probabilities, hopMs, blank) export accepts one
+array of discrete phone labels per word, and one object mapping phone labels
+to probabilities per acoustic-model frame. The default blank is underscore.
+It returns CTC best-path word spans relative to the input clip, or null if
+there is no legal path. Repeated phones need a blank between them. Spans
+describe model emissions and need manual validation for sung durations.
+Tests use synthetic emissions. Waves does not include an acoustic model.
+Never substitute the twelve benchmark levels for phone probabilities.
+Neither probe affects live highlighting.
