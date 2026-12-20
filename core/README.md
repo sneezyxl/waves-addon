@@ -55,9 +55,9 @@ the old file goes back, Waves reopens and that build is skipped until a newer on
 Playback is never touched, and window size, dock and app spots carry over as on any
 reopen.
 
-Settings shows the build you're on, a **Dev updates** switch, **Check now** and
-**Previous build**, which goes back one build and skips the one you left until a newer
-one is out. Updates are on by default only for a file named `Waves-Dev*.exe`. The
+Settings shows the build you're on, **Get new builds automatically**, **Check now**
+and **Go back a build**, which needs a second press within 4 seconds, then restarts on
+the previous build and skips the one you left until a newer one is out. Updates are on by default only for a file named `Waves-Dev*.exe`. The
 numbered public releases stay off unless you turn the switch on. Local builds never
 update. Files next to the player: `Waves-Dev.update.exe` (downloaded, waiting) and
 `Waves-Dev.previous.exe` (one build back). Choices live in `%APPDATA%\Waves\update.json`.
