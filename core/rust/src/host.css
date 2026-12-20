@@ -74,6 +74,13 @@ button:disabled { opacity:.38; cursor:default }
 #results .result small { opacity:.65; font-size:12px; margin:0; line-height:1.3 }
 #results .result span { line-height:1.3 }
 #library #shortcuts { margin-top:10px }
+#library #shortcuts button[aria-pressed=true] { background:var(--ink); color:var(--paper) }
+/* Browse, Liked Songs and Playlists: four roomy rows at a time, then scroll. */
+#results[data-shelf] { max-height:184px }
+#library #results[data-shelf] .result { min-height:44px; padding:6px 12px }
+#results[data-shelf] .result span { font-size:14px; font-weight:600 }
+#results[data-shelf] .result small { font-size:12.5px; opacity:.72 }
+#library #results[data-shelf] .shelfBack { min-height:34px; font-weight:600; opacity:.85 }
 .searchStatus { margin:6px 0; font-size:13px; opacity:.75 }
 main[data-theme=glass] #player { text-shadow:0 1px 4px #0009 }
 #scenery, #scene-row { display:none !important }

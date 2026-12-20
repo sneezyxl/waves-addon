@@ -263,6 +263,7 @@
   }
   function ask() {
     clearTimeout(pending)
+    leaveShelf()
     shown = null
     status(term() ? 'Searching Spotify…' : 'Loading recent searches…')
     send('find:' + term())
@@ -285,7 +286,7 @@
   }
   get('#openSearch').onclick = () => send(term() ? 'spotify:search:' + term() : 'spotify:home')
   window.searchResults = r => {
-    if (library.hidden || r.term !== term()) return
+    if (library.hidden || shelf || r.term !== term()) return
     shown = r.term
     if (r.error) return status(r.error)
     if (!r.items.length) return status(r.recent ? 'No recent searches yet.' : 'No results in Spotify.')
@@ -320,9 +321,101 @@
     }
     results.replaceChildren(...parts)
   }
-  get('#browse').onclick = () => send('spotify:home')
-  get('#liked').onclick = () => send('spotify:liked')
-  get('#lists').onclick = () => send('spotify:library')
+  // Browse, Liked Songs and Playlists show as lists right here, read from Spotify Desktop
+  // (see shelf.rs). Four rows fit at a time; scrolling near the end asks Spotify for more.
+  const tabs = {browse:get('#browse'), liked:get('#liked'), lists:get('#lists')}
+  const titles = {browse:'Browse', liked:'Liked Songs', lists:'Playlists'}
+  let shelf = null
+  function leaveShelf() {
+    shelf = null
+    delete results.dataset.shelf
+    for (const tab of Object.values(tabs)) tab.setAttribute('aria-pressed','false')
+  }
+  function openShelf(view, genre) {
+    clearTimeout(pending)
+    const tab = view === 'genre' ? 'browse' : view
+    for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',String(name === tab))
+    shelf = {view, done:false, loading:true, count:0}
+    results.dataset.shelf = view
+    results.scrollTop = 0
+    status('Loading ' + (view === 'genre' ? genre.name : titles[view]) + '…')
+    send('shelf:' + (view === 'genre' ? 'genre:' + genre.id : view))
+  }
+  for (const [view,button] of Object.entries(tabs)) {
+    button.setAttribute('aria-pressed','false')
+    button.onclick = () => {
+      // A second press goes back to the search.
+      if (shelf && (shelf.view === view || view === 'browse' && shelf.view === 'genre')) return ask()
+      openShelf(view)
+    }
+  }
+  function shelfRow(item) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'result'
+    b.setAttribute('role','listitem')
+    const name = document.createElement('span')
+    name.textContent = item.name
+    b.append(name)
+    if (item.sub) {
+      const sub = document.createElement('small')
+      sub.textContent = item.sub
+      b.append(sub)
+    }
+    if (item.kind === 'genre') {
+      b.title = 'Show ' + item.name
+      b.onclick = () => openShelf('genre', item)
+    } else {
+      b.title = 'Play ' + item.name
+      b.onclick = () => { send('pick:' + item.i + ':' + item.id); notify('Playing ' + item.name) }
+    }
+    return b
+  }
+  function loadMore() {
+    if (!shelf || shelf.done || shelf.loading) return
+    shelf.loading = true
+    const p = document.createElement('p')
+    p.className = 'searchStatus shelfMore'
+    p.textContent = 'Loading more…'
+    results.append(p)
+    send('shelf:more')
+  }
+  // Ask for more before the last row comes into view, so scrolling never hits a wall.
+  function nearEnd() {
+    return results.scrollTop + results.clientHeight >= results.scrollHeight - 96
+  }
+  results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
+  window.shelfItems = r => {
+    if (library.hidden || !shelf || r.view !== shelf.view) return
+    shelf.loading = false
+    results.querySelector('.shelfMore')?.remove()
+    if (r.error) {
+      if (!shelf.count) return status(r.error)
+      shelf.done = true
+      return
+    }
+    const rows = r.items.map(shelfRow)
+    if (!r.from) {
+      const parts = []
+      if (shelf.view === 'genre') {
+        const back = document.createElement('button')
+        back.type = 'button'
+        back.className = 'result shelfBack'
+        back.textContent = '‹ Browse'
+        back.title = 'Back to Browse'
+        back.onclick = () => openShelf('browse')
+        parts.push(back)
+      }
+      results.replaceChildren(...parts, ...rows)
+      if (!rows.length) status('Nothing here yet.')
+    } else {
+      results.append(...rows)
+    }
+    shelf.count += rows.length
+    shelf.done = r.done || (!!r.from && !rows.length)
+    // Keep going while the list is still too short to scroll.
+    if (nearEnd()) loadMore()
+  }
   function closeExtras(except) {
     temporarily(() => {
       for (const [button,box] of [[save,library],[speaker,sound],[expand,lyrics]]) {
