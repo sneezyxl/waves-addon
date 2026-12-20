@@ -23,6 +23,22 @@ const supplied = {...lines[0],parts:[{text:'one',startMs:40},{text:'two',startMs
 assert.deepEqual(T.plan([supplied,lines[1]],0,2000,entry.rows[0]).cues,[40,610,1000])
 assert.equal(T.plan([{...supplied,partsEstimated:true},lines[1]],0,2000).source,'estimated')
 assert.equal(T.plan([{...supplied,text:'other text'},lines[1]],0,2000).source,'estimated')
+// Exercise the host adapter with both player cue formats.
+const host = require('node:fs').readFileSync(__dirname+'/host.js','utf8')
+const adapter = host.slice(host.indexOf('  let displayed ='),host.indexOf('  function showLines('))
+for (const original of [[0,600,1200],{starts:[0,600],ends:[550,1200]}]) {
+  const row = {}
+  const context = {WavesTiming:T, window:{estimateCues:()=>original}, current:track,
+    lyrics:{children:[row],querySelector:()=>row}, bench:{schedules:[]}, songNow:()=>0, lines, entry}
+  require('node:vm').runInNewContext(adapter+'; displayed = lines',context)
+  const estimate = context.window.estimateCues
+  const first = estimate(['one','two'],1000)
+  assert.equal(Array.isArray(first),Array.isArray(original))
+  require('node:vm').runInNewContext('replay = entry',context)
+  const second = estimate(['one','two'],1000)
+  assert.equal((second.starts || second)[1],500)
+  assert.equal(context.bench.schedules[1].source,'cached')
+}
 console.log('Timing regression checks passed')
 if (process.argv[2]) {
   const run = JSON.parse(require('node:fs').readFileSync(process.argv[2],'utf8'))

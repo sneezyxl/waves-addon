@@ -793,18 +793,29 @@
   // The embedded player calls estimateCues after marking its current row.
   // Keep its native estimator as the fallback for unknown rows and previews.
   const estimateDefault = window.estimateCues
-  window.estimateCues = (words, span) => {
+  window.estimateCues = (words, span, pace) => {
+    const original = estimateDefault(words,span,pace)
     const row = lyrics.querySelector('p[aria-current="true"]')
     const i = row ? Array.prototype.indexOf.call(lyrics.children,row) : -1
     const line = displayed[i]
-    if (!line || !current) return estimateDefault(words,span)
+    if (!line || !current) return original
     const p = WavesTiming.plan(displayed,i,current.durationMs,replay?.rows[i])
     const use = p && WavesTiming.valid(p.cues,words.length,span)
-    const offsets = use ? p.cues : estimateDefault(words,span)
+    if (!use) return original
+    // The karaoke preview has separate starts and ends (including rests).
+    // Preserve its phrasing on the first pass, compressing open lines only.
+    const split = !Array.isArray(original)
+    let offsets = p.cues, ends = offsets.slice(1)
+    if (split && (p.source === 'pace' || p.source === 'estimated')) {
+      const scale = Math.min(1, offsets.at(-1) / Math.max(1,original.ends.at(-1)))
+      const rescale = t => Math.round(t*scale)
+      ends = original.ends.map(rescale)
+      offsets = [...original.starts.map(rescale),ends.at(-1)]
+    }
     activeSchedule = {at:Math.round(songNow()), line:i, startMs:line.startMs, span,
-      source:use ? p.source : 'fallback', offsets}
+      source:p.source, offsets, ends}
     if (bench) bench.schedules.push(activeSchedule)
-    return offsets
+    return split ? {starts:offsets.slice(0,-1),ends} : offsets
   }
   function showLines(event) {
     const {lines, trackId} = event.payload

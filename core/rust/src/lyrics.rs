@@ -501,4 +501,3 @@ fn search_prefers_an_upload_with_word_timing() {
     assert_eq!(outcome, Outcome::Exact);
     assert!(!word_timed(&rows) && rows.len() == 1);
 }
-

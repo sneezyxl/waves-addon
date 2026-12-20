@@ -38,7 +38,12 @@ const WavesTiming = (() => {
     rates.sort((a,b) => a-b)
     const pace = clamp(rates[Math.floor(rates.length/2)] ?? 225, 115, 320)
     const budget = Math.min((end-line.startMs)*0.93, open ? pace*n*0.88 : 900+n*330)
-    const weights = words.map(w => Math.sqrt(Math.min(12,w.length)))
+    const weights = words.map(w => {
+      const token = w.toLowerCase().replace(/[^a-z']/g,'')
+      const syllables = token.replace(/e$/,'').match(/[aeiouy]+/g)?.length || 1
+      const weak = /^(the|a|of|to|in|it|my|on|is|and|or)$/.test(token)
+      return syllables * (weak ? 0.65 : 1) + (/[,.!?]$/.test(w) ? 0.3 : 0)
+    })
     const total = weights.reduce((a,b) => a+b,0)
     let elapsed = 0
     const cues = [0,...weights.map(w => Math.round(budget*(elapsed+=w)/total))]
