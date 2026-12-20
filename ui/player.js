@@ -39,15 +39,19 @@ function rest(word) {
 
 // Typical time per syllable for a song, from its timed lines: the median of
 // (gap to the next line / syllables in the line). Rap is fast, ballads slow.
+// Only lines whose next line has a real start count: Spotify can place every
+// upcoming line at the song's end until it reaches it. Without enough of
+// them, assume a brisk 230 ms (Avalon's verses run about that).
 function songPace(lines, duration) {
   const rates = []
   lines.forEach((line, i) => {
-    const end = lines[i+1]?.startMs ?? duration
+    const end = lines[i+1]?.startMs
     const count = line.text.split(/\s+/).filter(Boolean).reduce((n, w) => n + syllables(w), 0)
-    if (count && end > line.startMs) rates.push((end - line.startMs) / count)
+    if (count && end > line.startMs && end < duration && end - line.startMs < 10000) rates.push((end - line.startMs) / count)
   })
+  if (rates.length < 3) return 230
   rates.sort((a, b) => a - b)
-  return Math.max(140, Math.min(600, rates[Math.floor(rates.length / 2)] ?? 300))
+  return Math.max(140, Math.min(450, rates[Math.floor(rates.length / 2)]))
 }
 
 // Start and end of each word within a line, in ms from the line start.
@@ -280,6 +284,8 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
         const close = Math.min(end, line.endMs ?? end) - lineStart
         cue = {starts: at, ends: at.map((t, i) => at[i+1] ?? close)}
       } else {
+        // Line times can be revised in place, so measure the pace again here.
+        pace = songPace(lines, Number(seek.max))
         cue = estimateCues(words, end - lineStart, pace)
       }
       starts = cue.starts.map(t => Math.min(lineStart + t, end))
