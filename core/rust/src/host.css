@@ -157,23 +157,12 @@ html[data-state=idle] main::after { content:""; position:absolute; left:0; botto
   transition:width 1s linear }
 html[data-state=idle][data-still] main::after { transition:none }
 
-/* Micro mode gestures (host.js): hold the tile and a compass shows the four actions; the
-   direction being swiped lights up. The player UI can restyle #compass and html[data-gesture]. */
-#compass { display:none }
-html[data-layout=art] header { position:relative }
-html[data-layout=art][data-gesture] header > #compass { display:block !important; position:absolute; inset:0;
-  background:rgba(0,0,0,.45); pointer-events:none; color:#fff; font-size:15px; line-height:1 }
-#compass > span { position:absolute; opacity:.55; transition:opacity .1s, transform .1s }
-#compass > [data-way=up] { top:6px; left:50%; translate:-50% 0 }
-#compass > [data-way=down] { bottom:6px; left:50%; translate:-50% 0 }
-#compass > [data-way=left] { left:6px; top:50%; translate:0 -50% }
-#compass > [data-way=right] { right:6px; top:50%; translate:0 -50% }
-html[data-gesture=up] #compass > [data-way=up], html[data-gesture=down] #compass > [data-way=down],
-html[data-gesture=left] #compass > [data-way=left], html[data-gesture=right] #compass > [data-way=right] {
-  opacity:1; transform:scale(1.35) }
+/* Micro mode dial (host.js, dial.rs): holding the tile opens a ring of actions outside it.
+   html[data-gesture] is "armed" or the id of the action being swiped toward. */
+html[data-layout=art][data-gesture] header :is(img,#placeholder) { filter:brightness(.7); transition:filter .12s }
 html[data-layout=art][data-acted] header :is(img,#placeholder) { animation:wavesActed .42s ease-out }
 @keyframes wavesActed { 40% { filter:brightness(1.35); transform:scale(.94) } }
-html[data-still] #compass > span { transition:none }
+html[data-still][data-gesture] header :is(img,#placeholder) { transition:none }
 html[data-still][data-acted] header :is(img,#placeholder) { animation:none }
 
 /* Only the unattended, paused player recedes. Input, playback and panels

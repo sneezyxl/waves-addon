@@ -129,48 +129,86 @@
     measure()
     fitTitles()
   }
-  // Micro mode gestures. On the artwork tile, a quick press and drag still moves Waves. Holding
-  // still for HOLD first arms a gesture instead: html[data-gesture] shows a compass, and the
-  // direction of the move picks the action when the button comes up (up play/pause, right next,
-  // left previous, down like). Releasing without a direction cancels. Only the person's own tile
-  // (triple-click) takes gestures; idle mode opens the player on hover instead.
+  // Micro mode dial. On the artwork tile, a quick press and drag still moves Waves. Holding
+  // still for HOLD opens the dial instead: a ring of actions around the outside of the tile, in
+  // its own see-through window (core dial.rs). Swiping toward an action lights it up, and letting
+  // go runs it; letting go without a swipe cancels. Only the person's own tile (triple-click)
+  // takes the dial; idle mode opens the player on hover instead.
+  // The actions, clockwise from the top. Add, remove or reorder entries here: the ring makes room
+  // for any number (up to 12), and with no screen edge in the way the first sits straight up.
+  const dialActions = [
+    {id: 'play', icon: '⏯', label: 'Play/pause', run: () => get('#play').click()},
+    {id: 'next', icon: '⏭', label: 'Next', run: () => get('#next').click()},
+    // Spotify Desktop's own like button for this song (core like.rs); never un-likes.
+    {id: 'like', icon: '♡', label: 'Like', run: () => current ? send('like:' + current.title) : notify('Nothing playing')},
+    {id: 'prev', icon: '⏮', label: 'Previous', run: () => get('#prev').click()},
+  ]
   const HOLD = 350, SWIPE = 24
-  let hold, armed = false
+  let hold, armed = false, picked = -1
+  // Where core put each action on the ring (degrees clockwise from up). Until it answers, and
+  // when there is no dial window, the actions are spread evenly.
+  let ring = null
+  const angles = () => ring && ring.length === dialActions.length ? ring : dialActions.map((_, i) => i * 360 / dialActions.length)
+  window.dialRing = list => { ring = list }
   const tileMode = () => artworkOnly && root.dataset.layout === 'art'
-  const direction = (dx, dy) => Math.hypot(dx, dy) < SWIPE ? '' :
-    Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy < 0 ? 'up' : 'down')
-  function disarm() {
+  // The action the swipe points at: the nearest on the ring, if it is within half the spacing.
+  function pick(dx, dy) {
+    if (Math.hypot(dx, dy) < SWIPE) return -1
+    const a = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360, list = angles()
+    const gap = (x, y) => Math.abs(((x - y) % 360 + 540) % 360 - 180)
+    let best = -1
+    list.forEach((b, i) => { if (best < 0 || gap(a, b) < gap(a, list[best])) best = i })
+    const spacing = list.length > 1 ? Math.min(...list.map((b, i) => gap(b, list[(i + 1) % list.length]))) : 360
+    return gap(a, list[best]) <= Math.max(spacing / 2, 25) ? best : -1
+  }
+  function openDial(art) {
+    armed = true
+    picked = -1
+    ring = null
+    root.dataset.gesture = 'armed'
+    // The header is the tile; the artwork inside may be mid-animation.
+    const r = get('header').getBoundingClientRect(), k = devicePixelRatio
+    send('dial:open:' + JSON.stringify({
+      tile: [r.left * k, r.top * k, r.width * k, r.height * k],
+      items: dialActions.map(({icon, label}) => ({icon, label})),
+    }))
+  }
+  function disarm(chosen = -1) {
     clearTimeout(hold)
+    if (armed) send('dial:close:' + chosen)
     armed = false
     delete root.dataset.gesture
   }
-  const gestures = {
-    up: () => get('#play').click(),
-    right: () => get('#next').click(),
-    left: () => get('#prev').click(),
-    // Spotify Desktop's own like button for this song (core like.rs); never un-likes.
-    down: () => current ? send('like:' + current.title) : notify('Nothing playing to like'),
-  }
-  function act(way) {
-    gestures[way]?.()
-    root.dataset.acted = way
-    setTimeout(() => { if (root.dataset.acted === way) delete root.dataset.acted }, 420)
+  function act(i) {
+    const action = dialActions[i]
+    if (!action) return
+    action.run()
+    root.dataset.acted = action.id
+    setTimeout(() => { if (root.dataset.acted === action.id) delete root.dataset.acted }, 420)
   }
   for (const art of [cover, placeholder]) {
-    art.title = 'Drag to move · Hold, then swipe up to play, left or right to go back or skip, down to like · Double-click for controls or banner · Triple-click for artwork only'
+    art.title = 'Drag to move · Hold, then swipe toward an action · Double-click for controls or banner · Triple-click for artwork only'
     art.addEventListener('pointerdown', e => {
       if (e.button !== 0) return
       clearTimeout(pendingDouble)
       press = [e.clientX, e.clientY]
       if (e.isTrusted) art.setPointerCapture(e.pointerId)
       disarm()
-      if (tileMode()) hold = setTimeout(() => { armed = true; root.dataset.gesture = 'armed' }, HOLD)
+      if (tileMode()) {
+        send('dial:warm')
+        hold = setTimeout(() => openDial(art), HOLD)
+      }
     })
     art.addEventListener('pointermove', e => {
       if (!press || !(e.buttons & 1)) return
       const dx = e.clientX - press[0], dy = e.clientY - press[1]
       if (armed) {
-        root.dataset.gesture = direction(dx, dy) || 'armed'
+        const i = pick(dx, dy)
+        if (i !== picked) {
+          picked = i
+          root.dataset.gesture = dialActions[i]?.id || 'armed'
+          send('dial:pick:' + i)
+        }
         return
       }
       if (Math.hypot(dx, dy) < 5) return
@@ -181,11 +219,11 @@
     })
     art.addEventListener('pointerup', e => {
       if (!armed) { clearTimeout(hold); return }
-      const way = direction(e.clientX - press[0], e.clientY - press[1])
-      disarm()
+      const i = pick(e.clientX - press[0], e.clientY - press[1])
+      disarm(i)
       // A gesture is not a click: keep double and triple click counting clean.
       press = null
-      if (way) act(way)
+      if (i >= 0) act(i)
     })
     art.addEventListener('pointercancel', () => { press = null; disarm() })
     art.addEventListener('click', e => {
@@ -208,17 +246,12 @@
   // Keys on the tile: Space play/pause, Left/Right previous/next, L like.
   document.addEventListener('keydown', e => {
     if (!tileMode() || e.ctrlKey || e.altKey || e.metaKey) return
-    const way = {' ': 'up', ArrowRight: 'right', ArrowLeft: 'left', l: 'down', L: 'down'}[e.key]
-    if (!way) return
+    const id = {' ': 'play', ArrowRight: 'next', ArrowLeft: 'prev', l: 'like', L: 'like'}[e.key]
+    const i = dialActions.findIndex(a => a.id === id)
+    if (i < 0) return
     e.preventDefault()
-    act(way)
+    act(i)
   })
-  // The compass the gesture shows: one icon per direction, the chosen one lit.
-  const compass = document.createElement('div')
-  compass.id = 'compass'
-  compass.setAttribute('aria-hidden', 'true')
-  compass.innerHTML = '<span data-way="up">⏯</span><span data-way="right">⏭</span><span data-way="left">⏮</span><span data-way="down">♡</span>'
-  get('header').append(compass)
   // The pane can be wanted even when Spotify supplies every line and
   // the person has never granted permission to contact LRCLIB.
   let current = null, requested = false, active = false, automatic = false
