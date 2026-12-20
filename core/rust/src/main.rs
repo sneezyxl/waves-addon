@@ -375,6 +375,10 @@ fn main() {
         let proxy=app.proxy.clone();
         bench::start(move |report| { let _=proxy.send_event(Action::Bench(report)); })
     });
+    let capture_control = bench_tx.clone();
+    let stop_capture = move || {
+        if let Some(tx) = &capture_control { let _ = tx.try_send(false); }
+    };
     let search_tx=search::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
@@ -543,6 +547,12 @@ fn main() {
                 }
                 "ready" if !app.ready => {
                     app.ready = true;
+                    if !smoke {
+                        let plans = bench::cache();
+                        if !plans.is_empty() {
+                            app.script(&format!("window.restoreTiming?.({})", serde_json::json!(plans)));
+                        }
+                    }
                     app.script(&app.dock.script());
                     // The smoke test checks the full player; nobody hovers it in CI.
                     if smoke { app.script("window.setIdleMode?.(false)"); }
@@ -718,17 +728,17 @@ fn main() {
             Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
-                if app.view.is_some() { app.sleep(true); } else { app.show(); }
+                if app.view.is_some() { stop_capture(); app.sleep(true); } else { app.show(); }
             }
             _ => {}
         }
-        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { app.sleep(false); } }
+        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { stop_capture(); app.sleep(false); } }
         if smoke && deadline.is_some_and(|at| Instant::now()>=at) {
             deadline = None;
             match phase {
                 0 | 2 | 4 | 6 => {
                     assert!(native::has_webview(&app.window), "missing WebView container");
-                    app.sleep(true);
+                    stop_capture(); app.sleep(true);
                     assert!(!native::has_webview(&app.window), "orphaned WebView container");
                     mark(&format!("hidden{phase}"));
                     deadline = Some(Instant::now()+Duration::from_secs(6));

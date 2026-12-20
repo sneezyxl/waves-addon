@@ -342,8 +342,10 @@
   function benchLabel(text) { benchButton.textContent = text }
   function startBench() {
     if (!current) return notify('Play a song first')
-    bench = {version: 1, track: {title: current.title, artist: current.artist, album: current.album,
+    bench = {version: 2, schedules: [], revisions: [], frameFields: ['ms','voiceDb','bassDb','fluxDb','bandsDb'], track: {title: current.title, artist: current.artist, album: current.album,
       durationMs: current.durationMs}, startedAtMs: Math.round(songNow()), frames: [], words: {}, mode: ''}
+    recordRevision(displayed)
+    if (activeSchedule) bench.schedules.push(activeSchedule)
     if (!appearance.hidden) settings.click()
     benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
     send('bench:on')
@@ -361,6 +363,8 @@
     data.stoppedAtMs = Math.round(songNow())
     data.lines = displayed.map(line => ({startMs: line.startMs, endMs: line.endMs, text: line.text,
       parts: Array.isArray(line.parts) ? line.parts.map(p => ({startMs: p.startMs, text: p.text})) : undefined}))
+    data.plan = WavesTiming.learn(data)
+    if (data.plan) remember(data.plan)
     data.words = Object.entries(data.words).map(([key, w]) => ({line: +key.split(':')[0], word: +key.split(':')[1], ...w}))
     if (!data.frames.length) { benchLabel('Record timing benchmark'); return notify('No audio heard from Spotify') }
     benchLabel('Saving benchmark…')
@@ -375,7 +379,7 @@
     if (ago < 0 && !frames.length) { stopBench(); return notify('Could not listen to Spotify') }
     if (!anchor?.playing) return
     const end = songNow() - Math.max(0, ago)
-    frames.forEach(([voice, bass], i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), voice, bass]))
+    frames.forEach((frame, i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), ...frame]))
   }
   // When each word span's fill starts (above 0) and completes (100%).
   const benchObserver = new MutationObserver(records => {
@@ -387,6 +391,7 @@
       if (span.tagName !== 'SPAN' || !row?.matches('p')) continue
       const fill = parseFloat(span.style.getPropertyValue('--fill'))
       const key = [...lyrics.children].indexOf(row) + ':' + [...row.children].indexOf(span)
+      if (key.startsWith('-1:') || key.endsWith(':-1')) continue
       const w = bench.words[key] ??= {text: span.textContent}
       if (fill > 0 && w.litMs === undefined) w.litMs = t
       if (fill >= 100 && w.fullMs === undefined) w.fullMs = t
@@ -771,11 +776,57 @@
   // makePlayer retains the supplied array. Spotify reissues the same text with
   // revised times at every highlight. Reuse the rows so the player's normal
   // timeline path can smoothly center the next line without resetting scroll.
-  let displayed = []
+  let displayed = [], replay = null, activeSchedule = null
+  let plans = []
+  function remember(plan) {
+    plans = [plan,...plans.filter(p => p.key !== plan.key)].slice(0,12)
+  }
+  window.restoreTiming = entries => { if (Array.isArray(entries)) plans = entries.filter(p => typeof p?.key === 'string' && Array.isArray(p.starts) && Array.isArray(p.rows)) }
+  function recordRevision(lines) {
+    if (!bench) return
+    const starts = lines.map(l => l.startMs)
+    const previous = bench.revisions.at(-1)?.starts
+    if (previous?.length === starts.length && previous.every((v,i) => v === starts[i])) return
+    bench.revisions.push({at:Math.round(songNow()), starts})
+  }
+
+  // The embedded player calls estimateCues after marking its current row.
+  // Keep its native estimator as the fallback for unknown rows and previews.
+  const estimateDefault = window.estimateCues
+  window.estimateCues = (words, span, pace) => {
+    const original = estimateDefault(words,span,pace)
+    const row = lyrics.querySelector('p[aria-current="true"]')
+    const i = row ? Array.prototype.indexOf.call(lyrics.children,row) : -1
+    const line = displayed[i]
+    if (!line || !current) return original
+    const p = WavesTiming.plan(displayed,i,current.durationMs,replay?.rows[i])
+    const use = p && WavesTiming.valid(p.cues,words.length,span)
+    if (!use) return original
+    // The karaoke preview has separate starts and ends (including rests).
+    // Preserve its phrasing on the first pass, compressing open lines only.
+    const split = !Array.isArray(original)
+    let offsets = p.cues, ends = offsets.slice(1)
+    if (split && (p.source === 'pace' || p.source === 'estimated')) {
+      const scale = Math.min(1, offsets.at(-1) / Math.max(1,original.ends.at(-1)))
+      const rescale = t => Math.round(t*scale)
+      ends = original.ends.map(rescale)
+      offsets = [...original.starts.map(rescale),ends.at(-1)]
+    }
+    activeSchedule = {at:Math.round(songNow()), line:i, startMs:line.startMs, span,
+      source:p.source, offsets, ends}
+    if (bench) bench.schedules.push(activeSchedule)
+    return split ? {starts:offsets.slice(0,-1),ends} : offsets
+  }
   function showLines(event) {
     const {lines, trackId} = event.payload
     if (trackId !== current?.trackId) return
     requested = true
+    recordRevision(lines)
+    const timingKey = plans.length && WavesTiming.key(current,lines)
+    const cached = plans.length && plans.find(p => p.key === timingKey)
+    replay = cached && !lines.some(l => l.parts?.length && !l.partsEstimated) &&
+      WavesTiming.usable(cached,lines,current.durationMs) ? cached : null
+    if (replay) lines.forEach((l,i) => { l.startMs = replay.starts[i] })
     if (lines.length && displayed.length === lines.length &&
         lyrics.childElementCount === lines.length && lyrics.firstElementChild.matches('p') &&
         lines.every((line, i) => line.text === displayed[i].text)) {
@@ -795,6 +846,8 @@
   }
   window.deliver = event => {
     if (!event) {
+      stopBench()
+      activeSchedule = replay = null
       beforeSettings = null
       clearTimeout(pendingDouble)
       artworkOnly = expanded = false
@@ -819,6 +872,7 @@
       panel.removeAttribute('data-paused')
       stopClock()
       current = p
+      activeSchedule = replay = null
       displayed = []
       requested = false
       if (!library.hidden) temporarily(() => save.click())
@@ -835,6 +889,7 @@
     }
     if (changed && idle) peek()
     if (event.type === 'timeline_tick') {
+      if (bench && p.positionMs >= current.durationMs && current.durationMs > 0) stopBench()
       if (current?.durationMs > 0) {
         document.documentElement.style.setProperty('--waves-progress', Math.min(1, p.positionMs / current.durationMs).toFixed(4))
       }
