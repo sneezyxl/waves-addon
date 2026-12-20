@@ -159,7 +159,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   let wordMode = !sampleCues, playing = false, activeRow, cues, frame = 0, lineStart, lineEnd
   // Playback clock for the word fill: the position at a tick and when it arrived.
-  let clockMs = 0, clockAt = 0, lastTick = 0
+  let clockMs = 0, clockAt = 0, lastTick = 0, lastPaint = 0
   if (!sampleCues) {
     try { wordMode = localStorage.getItem('waves.lyrics.style') !== 'classic' } catch {}
   }
@@ -188,7 +188,7 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
       const fraction = (time - cues[i]) / Math.max(1, cues[i+1] - cues[i])
       const fill = continuous ? Math.max(0, Math.min(1, fraction)) : Number(fraction >= 0)
       const word = activeRow.children[i]
-      const value = (fill * 100).toFixed(1) + '%'
+      const value = Math.round(fill * 100) + '%'
       if (word.style.getPropertyValue('--fill') !== value) word.style.setProperty('--fill', value)
     }
   }
@@ -249,7 +249,9 @@ function makePlayer(send, drawScene = null, sampleCues = null) {
     frame = 0
     if (!activeRow?.isConnected || !playing || now - lastTick > 400) return
     const time = clockMs + now - clockAt
-    paintWords(time, true)
+    // About 30 redraws a second looks just as smooth for a text fill and halves
+    // the painting work. Whole percents skip redraws when nothing moved.
+    if (now - lastPaint >= 32) { lastPaint = now; paintWords(time, true) }
     if (time < cues.at(-1)) frame = requestAnimationFrame(animate)
   }
 
