@@ -2,6 +2,7 @@
 mod media;
 mod motion;
 mod audio;
+mod bench;
 mod dial;
 mod dock;
 mod like;
@@ -48,6 +49,8 @@ enum Action {
     DialReady,
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
+    // Vocal/bass loudness from Spotify's audio during a timing benchmark.
+    Bench(bench::Report),
     Dock(native::Placement),
     // The app now in front (its exe name), or None when it can't be read.
     Front(Option<String>),
@@ -80,6 +83,9 @@ struct Host {
     spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
     spotify_wanted: bool,
     spotify_lines: spotify_lyrics::Timing,
+    // The person allowed LRCLIB lookups (remembered by the page), and the track last asked.
+    lrclib_ok: bool,
+    lrclib_asked: Option<String>,
     spotify_status: &'static str,
     lyric_status: Option<String>,
     // Last known playback clock: position, playing, when it was received, duration.
@@ -344,6 +350,8 @@ fn main() {
         spotify_tx: None,
         spotify_wanted: false,
         spotify_lines: Default::default(),
+        lrclib_ok: false,
+        lrclib_asked: None,
         spotify_status: "waiting",
         lyric_status: None,
         clock: (0, false, Instant::now(), 0),
@@ -362,6 +370,15 @@ fn main() {
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
+    // Captures audio only between bench:on and bench:off (one benchmark song).
+    let bench_tx=(!smoke).then(|| {
+        let proxy=app.proxy.clone();
+        bench::start(move |report| { let _=proxy.send_event(Action::Bench(report)); })
+    });
+    let capture_control = bench_tx.clone();
+    let stop_capture = move || {
+        if let Some(tx) = &capture_control { let _ = tx.try_send(false); }
+    };
     let search_tx=search::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
@@ -416,6 +433,13 @@ fn main() {
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
+                "bench:on" | "bench:off" => if let Some(tx)=&bench_tx { let _=tx.try_send(msg == "bench:on"); },
+                s if s.starts_with("bench:save:") => {
+                    let saved = bench::save(&s["bench:save:".len()..]).map(|p| p.display().to_string());
+                    app.script(&format!("window.benchSaved && benchSaved({})", serde_json::json!(saved)));
+                }
+                "lrclib:allow" => app.lrclib_ok = true,
+                "lrclib:deny" => { app.lrclib_ok = false; app.lrclib_asked = None; }
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
@@ -523,6 +547,12 @@ fn main() {
                 }
                 "ready" if !app.ready => {
                     app.ready = true;
+                    if !smoke {
+                        let plans = bench::cache();
+                        if !plans.is_empty() {
+                            app.script(&format!("window.restoreTiming?.({})", serde_json::json!(plans)));
+                        }
+                    }
                     app.script(&app.dock.script());
                     // The smoke test checks the full player; nobody hovers it in CI.
                     if smoke { app.script("window.setIdleMode?.(false)"); }
@@ -572,6 +602,16 @@ fn main() {
                             }
                             SyncUpdate::Keep => {}
                         }
+                        // With the person's permission, fetch LRCLIB's timed lines once per
+                        // song so lines start and end on time.
+                        if app.lrclib_ok && !smoke && app.spotify_lines.synced(&id) &&
+                            app.lrclib_asked.as_deref()!=Some(id.as_str()) {
+                            if let Some((_,path))=app.track.as_ref().filter(|t| t.0==id) {
+                                if lyric_tx.try_send((app.epoch,id.clone(),path.clone())).is_ok() {
+                                    app.lrclib_asked=Some(id.clone());
+                                }
+                            }
+                        }
                     }
                 }
                 spotify_lyrics::State::Off(why) => {
@@ -581,6 +621,16 @@ fn main() {
                     app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
             },
+            // While Spotify's own lyrics show, LRCLIB only supplies timing.
+            Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
+                app.spotify_wanted && app.spotify_lines.synced(&id) => {
+                app.lyric_status = Some(format!("{} ({} ms, timing only)", outcome.label(), ms));
+                if let Some(rows)=lines {
+                    if let Some(out)=app.spotify_lines.set_reference(&id,&rows,app.clock.3) {
+                        app.media(Output::Event(lyrics::event(&id,out)));
+                    }
+                }
+            }
             // Discard late results after closing the pane or restoring Spotify sync.
             Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
                 app.spotify_wanted && app.lyrics_on && !app.spotify_lines.synced(&id) &&
@@ -613,6 +663,10 @@ fn main() {
                     let opened=uri.is_some_and(|u| native::open_spotify(&u));
                     app.script(if opened { "notify('Opened in Spotify')" } else { "notify('Could not play that. Search again.')" });
                 }
+            }
+            Event::UserEvent(Action::Bench(report)) if app.ready => {
+                app.script(&format!("window.benchFrames && benchFrames({})",
+                    serde_json::json!({"frames": report.frames, "ago": report.ago_ms})));
             }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
             Event::UserEvent(Action::Key(c)) => app.command(c),
@@ -674,17 +728,17 @@ fn main() {
             Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
-                if app.view.is_some() { app.sleep(true); } else { app.show(); }
+                if app.view.is_some() { stop_capture(); app.sleep(true); } else { app.show(); }
             }
             _ => {}
         }
-        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { app.sleep(false); } }
+        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { stop_capture(); app.sleep(false); } }
         if smoke && deadline.is_some_and(|at| Instant::now()>=at) {
             deadline = None;
             match phase {
                 0 | 2 | 4 | 6 => {
                     assert!(native::has_webview(&app.window), "missing WebView container");
-                    app.sleep(true);
+                    stop_capture(); app.sleep(true);
                     assert!(!native::has_webview(&app.window), "orphaned WebView container");
                     mark(&format!("hidden{phase}"));
                     deadline = Some(Instant::now()+Duration::from_secs(6));
