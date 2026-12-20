@@ -78,6 +78,23 @@ function browserTest() {
       check(current.paddingInlineStart===inactive.paddingInlineStart,'aligned lyric text')
     }
     checkEmphasis(firstLyric, firstLyric.nextElementSibling)
+    const [lineMode, wordMode] = get('#lyric-style div').children
+    wordMode.click()
+    const fill = n => parseFloat(firstLyric.children[n].style.getPropertyValue('--fill'))
+    check(firstLyric.textContent==='The tide rolls in' && fill(0)===100 && fill(2)===0,'word cues')
+    get('#smooth').click()
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      get('input').value = 13000
+      get('input').dispatchEvent(new Event('input'))
+      check(fill(1)>0 && fill(1)<100,'partial fill while scrubbing')
+      get('input').value = 12500
+      get('input').dispatchEvent(new Event('input'))
+      get('input').onchange()
+      check(fill(1)<5,'rewind word fill')
+    }
+    get('#smooth').click()
+    lineMode.click()
+    check(!firstLyric.children.length && firstLyric.textContent==='The tide rolls in','classic text restored')
     get('#play').click()
     check(playing,'play')
     get('#play').click()
@@ -120,6 +137,12 @@ function browserTest() {
     check(!get('#save').classList.contains('saved'),'remove from all')
     get('#next').click()
     check(get('h1').textContent==='Afterglow' && ms===0,'next')
+    wordMode.click()
+    seek.value = 13000
+    seek.dispatchEvent(new Event('input'))
+    seek.onchange()
+    check(get('#lyric-style small').textContent==='Estimated timing' &&
+      get('#lyrics p[aria-current]').children.length===4,'estimated word timing')
     check(panel.dataset.theme==='dark','track change preserves theme')
     gear.click()
     album.click()
@@ -128,6 +151,8 @@ function browserTest() {
     check(get('p').textContent==='Gold on the rooftops','stale lyrics')
     get('#next').click()
     check(get('#lyrics').textContent.includes('No synced'),'missing lyrics')
+    check(get('#lyric-style').hidden,'no word controls without lyrics')
+    lineMode.click()
     const lyricsStyle = getComputedStyle(get('#lyrics'))
     check(lyricsStyle.scrollbarWidth==='none' && lyricsStyle.overflowY==='auto','scrollable lyrics without a scrollbar')
     get('#prev').click()
