@@ -337,47 +337,73 @@
   // lighting up, next to Spotify's vocal and bass loudness every 10 ms (core measures
   // it from Spotify's audio only while this runs; no sound is kept). Saved as one
   // JSON file in %APPDATA%\Waves to compare the fill with where the voice really is.
-  let bench = null
+  let bench = null, pendingSave = null
+  // SMTC may correct duration on Play, which changes the host's track ID.
+  // Keep capture alive across that correction, without changing player identity.
+  function continueBench(p) {
+    const t = bench.track
+    if (!['title','artist','album'].every(k => t[k] === p[k]) ||
+        Math.abs(t.durationMs - p.durationMs) > 1500) return false
+    if (bench.corrections.length < 32) bench.corrections.push({
+      at:Math.round(songNow()), from:t.durationMs, to:p.durationMs
+    })
+    t.durationMs = p.durationMs
+    return true
+  }
   const songNow = () => anchor ? anchor.positionMs + (anchor.playing ? performance.now() - anchor.at : 0) : 0
   function benchLabel(text) { benchButton.textContent = text }
   function startBench() {
     if (!current) return notify('Play a song first')
-    bench = {version: 2, schedules: [], revisions: [], frameFields: ['ms','voiceDb','bassDb','fluxDb','bandsDb'], track: {title: current.title, artist: current.artist, album: current.album,
+    if (pendingSave) return notify('Waiting for benchmark save')
+    bench = {version: 2, corrections: [], batches: 0, schedules: [], revisions: [], frameFields: ['ms','voiceDb','bassDb','fluxDb','bandsDb'], track: {title: current.title, artist: current.artist, album: current.album,
       durationMs: current.durationMs}, startedAtMs: Math.round(songNow()), frames: [], words: {}, mode: ''}
     recordRevision(displayed)
     if (activeSchedule) bench.schedules.push(activeSchedule)
     if (!appearance.hidden) settings.click()
     benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
     send('bench:on')
-    benchLabel('Recording timing… press to stop and save')
+    benchLabel('Waiting for playback · press to stop')
     benchButton.setAttribute('aria-pressed', 'true')
-    notify('Benchmark recording: play the song to the end')
+    notify('Benchmark armed · waiting for Spotify audio')
   }
-  function stopBench() {
+  function stopBench(reason = 'manual', position = songNow()) {
     if (!bench) return
     const data = bench
     bench = null
     benchObserver.disconnect()
     send('bench:off')
     benchButton.removeAttribute('aria-pressed')
-    data.stoppedAtMs = Math.round(songNow())
+    data.stopReason = reason
+    data.stoppedAtMs = Math.round(position)
     data.lines = displayed.map(line => ({startMs: line.startMs, endMs: line.endMs, text: line.text,
       parts: Array.isArray(line.parts) ? line.parts.map(p => ({startMs: p.startMs, text: p.text})) : undefined}))
-    data.plan = WavesTiming.learn(data)
-    if (data.plan) remember(data.plan)
+    try {
+      data.plan = WavesTiming.learn(data)
+      if (data.plan) remember(data.plan)
+    } catch { data.analysisFailed = true }
     data.words = Object.entries(data.words).map(([key, w]) => ({line: +key.split(':')[0], word: +key.split(':')[1], ...w}))
-    if (!data.frames.length) { benchLabel('Record timing benchmark'); return notify('No audio heard from Spotify') }
+    pendingSave = {count:data.frames.length, reason}
     benchLabel('Saving benchmark…')
     send('bench:save:' + JSON.stringify(data))
   }
   window.benchSaved = path => {
-    benchLabel(path ? 'Saved: ' + path : 'Could not save the benchmark')
-    if (path) notify('Benchmark saved')
+    const {count,reason} = pendingSave || {}
+    pendingSave = null
+    const status = !path ? 'Benchmark save failed' : count
+      ? 'Saved ' + count + ' frames' : 'No frames · diagnostic saved'
+    benchLabel(status + ' · ' + reason)
+    benchButton.title = path || status
+    notify(status + ' · ' + reason)
   }
   window.benchFrames = ({frames, ago}) => {
     if (!bench) return
-    if (ago < 0 && !frames.length) { stopBench(); return notify('Could not listen to Spotify') }
+    if (ago < 0) return stopBench('capture-error')
+    bench.batches++
     if (!anchor?.playing) return
+    if (!bench.frames.length && frames.length) {
+      benchLabel('Recording · press to stop and save')
+      notify('Receiving audio · benchmark recording')
+    }
     const end = songNow() - Math.max(0, ago)
     frames.forEach((frame, i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), ...frame]))
   }
@@ -846,7 +872,7 @@
   }
   window.deliver = event => {
     if (!event) {
-      stopBench()
+      stopBench('session-lost')
       activeSchedule = replay = null
       beforeSettings = null
       clearTimeout(pendingDouble)
@@ -867,7 +893,7 @@
     }
     const p = event.payload
     const changed = event.type === 'track_updated' && current?.trackId !== p.trackId
-    if (changed && bench) stopBench()
+    if (changed && bench && !continueBench(p)) stopBench('track-change')
     if (changed) {
       panel.removeAttribute('data-paused')
       stopClock()
@@ -889,7 +915,12 @@
     }
     if (changed && idle) peek()
     if (event.type === 'timeline_tick') {
-      if (bench && p.positionMs >= current.durationMs && current.durationMs > 0) stopBench()
+      if (bench && current.durationMs > 0) {
+        const prior = Math.max(anchor?.positionMs || 0, bench.frames.at(-1)?.[0] || 0)
+        if (p.positionMs >= current.durationMs) stopBench('ended',p.positionMs)
+        else if (prior >= current.durationMs - 2000 && prior > p.positionMs + 2000 && p.positionMs < 1500)
+          stopBench('repeat',Math.min(current.durationMs, Math.max(prior,songNow())))
+      }
       if (current?.durationMs > 0) {
         document.documentElement.style.setProperty('--waves-progress', Math.min(1, p.positionMs / current.durationMs).toFixed(4))
       }
