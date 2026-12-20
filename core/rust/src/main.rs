@@ -802,7 +802,7 @@ fn main() {
             }
             Event::UserEvent(Action::Bench(report)) if app.ready => {
                 app.script(&format!("window.benchFrames && benchFrames({})",
-                    serde_json::json!({"frames": report.frames, "ago": report.ago_ms, "taps": report.taps_ago_ms})));
+                    serde_json::json!({"frames": report.frames, "ago": report.ago_ms, "taps": report.taps_ago_ms, "first": report.first_frame})));
             }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
             Event::UserEvent(Action::Key(c)) => app.command(c),

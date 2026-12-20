@@ -1,11 +1,37 @@
 // Timing benchmark: for one song, on request, measures how loud Spotify's audio is
 // in the vocal range (and in the bass range, for reference) 100 times a second.
 // The page logs when each word lit up next to it and saves both to one file, so
-// the karaoke timing can be checked against where the voice really is. No sound
-// is kept: only level and onset measurements per 10 ms. Nothing runs outside a benchmark.
+// the karaoke timing can be checked against where the voice really is. The sound
+// itself is also kept for that one recording (16 kHz mono WAV next to the JSON, in
+// %APPDATA%\Waves) so an offline aligner can find where each word starts. Nothing runs
+// outside a benchmark and nothing leaves the PC.
 
 const RATE: usize = 48_000;
 const HOP: usize = 480; // 10 ms
+// The benchmark's audio at 16 kHz (every 3 samples averaged), capped at 10 minutes.
+const KEEP_RATE: u32 = 16_000;
+const KEEP_MAX: usize = 10 * 60 * KEEP_RATE as usize;
+static AUDIO: std::sync::Mutex<Vec<i16>> = std::sync::Mutex::new(Vec::new());
+pub fn keep(samples: &[f32]) {
+    let Ok(mut audio) = AUDIO.lock() else { return };
+    for three in samples.chunks(3) {
+        if audio.len() >= KEEP_MAX { return }
+        let x = three.iter().sum::<f32>() / three.len() as f32;
+        audio.push((x * 32767.0).clamp(-32768.0, 32767.0) as i16);
+    }
+}
+fn take_audio() -> Vec<i16> { AUDIO.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default() }
+fn wav(samples: &[i16]) -> Vec<u8> {
+    let data = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend(b"RIFF"); out.extend((36 + data).to_le_bytes()); out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes()); out.extend(1u16.to_le_bytes()); out.extend(1u16.to_le_bytes());
+    out.extend(KEEP_RATE.to_le_bytes()); out.extend((KEEP_RATE * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes()); out.extend(16u16.to_le_bytes());
+    out.extend(b"data"); out.extend(data.to_le_bytes());
+    for x in samples { out.extend(x.to_le_bytes()) }
+    out
+}
 
 // RBJ biquad.
 #[derive(Clone, Copy)]
@@ -213,7 +239,7 @@ mod capture {
 
     // Each report: loudness frames (vocal dB, bass dB), how long ago the last one ended,
     // and how long ago each tap-along key press happened.
-    pub struct Report { pub frames: Vec<Frame>, pub ago_ms: f64, pub taps_ago_ms: Vec<f64> }
+    pub struct Report { pub frames: Vec<Frame>, pub ago_ms: f64, pub taps_ago_ms: Vec<f64>, pub first_frame: u64 }
 
     // Tap-along keys are read here, whatever window has focus (a game, Spotify, or Waves
     // in click-through), only while a benchmark records. Nothing is blocked or changed.
@@ -241,10 +267,12 @@ mod capture {
             // Wait for a benchmark to start.
             match control.recv() { Ok(true) => {}, Ok(false) => continue, Err(_) => return }
             let Some(stream) = spotify_pid().and_then(|pid| open(pid).ok()) else {
-                report(Report { frames: vec![], ago_ms: -1.0, taps_ago_ms: vec![] });
+                report(Report { frames: vec![], ago_ms: -1.0, taps_ago_ms: vec![], first_frame: 0 });
                 continue;
             };
+            let _ = super::take_audio();
             let mut meter = Meter::new();
+            let mut frame_count = 0u64;
             let (mut frames, mut mono) = (vec![], vec![]);
             let mut last_qpc_end = 0u64;
             let mut sent = Instant::now();
@@ -270,15 +298,18 @@ mod capture {
                     }
                     let _ = stream.capture.ReleaseBuffer(n);
                     meter.feed(&mono, &mut frames);
+                    super::keep(&mono);
                     last_qpc_end = qpc + n as u64 * 10_000_000 / RATE as u64;
                 } };
-                if !ok { report(Report { frames: std::mem::take(&mut frames), ago_ms: -1.0, taps_ago_ms: vec![] }); break; }
+                if !ok { report(Report { frames: std::mem::take(&mut frames), ago_ms: -1.0, taps_ago_ms: vec![], first_frame: 0 }); break; }
                 if sent.elapsed() >= Duration::from_millis(250) && !frames.is_empty() {
                     sent = Instant::now();
                     let now = qpc_100ns();
                     let ago = (now.saturating_sub(last_qpc_end)) as f64 / 1e4;
                     let taps_ago_ms = taps.drain(..).map(|t| now.saturating_sub(t) as f64 / 1e4).collect();
-                    report(Report { frames: std::mem::take(&mut frames), ago_ms: ago, taps_ago_ms });
+                    let first_frame = frame_count;
+                    frame_count += frames.len() as u64;
+                    report(Report { frames: std::mem::take(&mut frames), ago_ms: ago, taps_ago_ms, first_frame });
                 }
             }
         }
@@ -301,6 +332,8 @@ pub fn save(json: &str) -> Option<std::path::PathBuf> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let path = dir.join(format!("timing-benchmark-{stamp}.json"));
     std::fs::write(&path, serde_json::to_vec(&value).ok()?).ok()?;
+    let audio = take_audio();
+    if !audio.is_empty() { let _ = std::fs::write(path.with_extension("wav"), wav(&audio)); }
     if value["plan"].is_object() {
         let mut plans = cache();
         plans.retain(|p| p["key"] != value["plan"]["key"]);
