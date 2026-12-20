@@ -491,9 +491,13 @@
   // rests, and glides back. It follows the window width, so text that fits stays still.
   const titleBox = get('header section')
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
-  const reduced = () => motion.matches
-  const reportMotion = () => send(reduced() ? 'motion:reduce' : 'motion:normal')
+  const reduced = () => motion.matches || !get('#smooth').checked
+  const reportMotion = () => {
+    document.documentElement.toggleAttribute('data-still', reduced())
+    send(reduced() ? 'motion:reduce' : 'motion:normal')
+  }
   motion.addEventListener('change', reportMotion)
+  get('#smooth').addEventListener('input', reportMotion)
   reportMotion()
   // In the banner, text that does not fit runs past like a news ticker instead: a second copy
   // follows the first, so the loop never shows a gap.

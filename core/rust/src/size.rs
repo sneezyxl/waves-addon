@@ -78,7 +78,8 @@ pub struct Layout {
     pub chosen: Chosen,
     // Content height in CSS px and whether the lyrics pane can take extra height.
     natural: f64,
-    grow: bool,
+    pub grow: bool,
+    pub spring: Option<(i32, Instant)>,
     zoom: f64,
     persist: bool,
     // Set when the page starts an edge drag, cleared when the button is released.
@@ -94,7 +95,7 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, zoom: 1., persist, sizing: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, spring: None, zoom: 1., persist, sizing: false, asked: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
@@ -112,6 +113,7 @@ impl Layout {
     }
 
     pub fn start(&mut self) {
+        self.spring = None;
         self.sizing = true;
         self.asked = false;
     }
@@ -132,14 +134,20 @@ impl Layout {
         let w = work.width().max(1) as f64;
         let h = work.height().max(1) as f64;
         let bottom = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
-        window.set_inner_size_constraints(WindowSizeConstraints::new(
-            px((MIN_WIDTH * tall).min(w)),
-            px((bottom * tall).ceil().clamp(1., h)),
-            px((MAX_WIDTH * tall).min(w)),
-            px(((self.natural + MAX_EXTRA) * tall).ceil().min(h)),
-        ));
+        let mut target = self.target(scale, (w as u32, h as u32));
+        if let Some((from, start)) = self.spring {
+            let t = start.elapsed().as_secs_f64() / crate::dock::GLIDE.as_secs_f64();
+            let (_, current) = crate::dock::glide((0, from), (0, target.height as i32), t);
+            target.height = current.clamp(1, work.height()) as u32;
+        } else {
+            window.set_inner_size_constraints(WindowSizeConstraints::new(
+                px((MIN_WIDTH * tall).min(w)),
+                px((bottom * tall).ceil().clamp(1., h)),
+                px((MAX_WIDTH * tall).min(w)),
+                px(((self.natural + MAX_EXTRA) * tall).ceil().min(h)),
+            ));
+        }
         if self.sizing { return; }
-        let target = self.target(scale, (w as u32, h as u32));
         if let Some(now) = crate::native::window_rect(window) {
             let (width, height) = (target.width as i32, target.height as i32);
             // Move and resize together. The fixed edge never jumps between

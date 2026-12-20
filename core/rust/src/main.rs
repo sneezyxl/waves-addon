@@ -100,6 +100,7 @@ impl Host {
     }
 
     fn sleep(&mut self, manual: bool) {
+        self.layout.spring = None;
         self.want_spotify(false);
         self.window.set_visible(false);
         self.view.take();
@@ -459,6 +460,12 @@ fn main() {
                     if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
                         let grow = parts.next() == Some("1");
                         let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
+                        // Animate pane expansion only. Direct manipulation follows
+                        // the pointer, and screen corrections take effect immediately.
+                        if app.layout.grow != grow && !app.reduce_motion && !app.dock.moving &&
+                            !app.layout.sizing && app.ready && app.connected {
+                            app.layout.spring = Some((app.window.inner_size().height as i32, Instant::now()));
+                        }
                         app.layout.fit(height, grow, zoom);
                         app.fit_screen();
                     }
@@ -557,6 +564,7 @@ fn main() {
                 }
             }
             Event::UserEvent(Action::Dock(native::Placement::Moving)) => {
+                app.layout.spring = None;
                 app.glide = None;
                 app.auto = None;
                 app.dock.moving = true;
@@ -583,7 +591,10 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(Action::Dock(native::Placement::Screen)) => app.fit_screen(),
+            Event::UserEvent(Action::Dock(native::Placement::Screen)) => {
+                app.layout.spring = None;
+                app.fit_screen();
+            }
             Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
             Event::UserEvent(Action::Hide) => {
@@ -635,6 +646,14 @@ fn main() {
             } else {
                 frame = Some(Instant::now() + Duration::from_millis(8));
             }
+        }
+        if let Some((_, start)) = app.layout.spring {
+            if start.elapsed() >= dock::GLIDE || app.reduce_motion || app.dock.moving {
+                app.layout.spring = None;
+            } else {
+                frame = Some(Instant::now() + Duration::from_millis(16));
+            }
+            app.fit_screen();
         }
         let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at, frame].into_iter().flatten().min();
         *flow = wake.map_or(ControlFlow::Wait,ControlFlow::WaitUntil);

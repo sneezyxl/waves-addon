@@ -149,6 +149,8 @@ main[data-paused]:not(:hover):not(:has(:focus-visible)):not(:has(:is(#appearance
   opacity:.68;
   transition: border-radius .18s ease-out, opacity .45s ease-out 12s;
 }
+html[data-still] :is(main, #waiting) { transition:none !important; opacity:1 !important }
+html[data-still] #lyrics:not([hidden]) { animation:none }
 @media (prefers-reduced-motion: reduce) {
   main, #waiting, main[data-paused] { transition:none !important; opacity:1 !important }
 }
