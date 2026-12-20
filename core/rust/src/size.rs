@@ -144,9 +144,12 @@ impl Layout {
     pub fn frame(&self, scale: f64, work: Rect, anchor: Option<Anchor>, now: Rect) -> Rect {
         let mut target = self.target(scale, (work.width() as u32, work.height() as u32));
         if let Some((from, start)) = self.spring {
-            let t = start.elapsed().as_secs_f64() / crate::dock::GLIDE.as_secs_f64();
-            let (_, current) = crate::dock::glide((0, from), (0, target.height as i32), t);
-            target.height = current.max(1) as u32;
+            // Opening or closing a panel stretches a little past the new height and settles.
+            // The anchor keeps the docked edge still, so only the free edge moves.
+            let t = start.elapsed().as_secs_f64();
+            let to = target.height as f64;
+            let current = to + crate::motion::RESIZE.offset(from as f64 - to, 0., t);
+            target.height = current.round().max(1.) as u32;
         }
         crate::dock::fit((target.width as i32, target.height as i32), work, anchor, now)
     }
