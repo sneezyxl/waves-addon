@@ -81,8 +81,6 @@ pub struct Layout {
     natural: f64,
     pub grow: bool,
     pub artwork_only: bool,
-    // The artwork tile's width in CSS px; its height is `natural`, from the cover's own shape.
-    pub art_width: f64,
     // Start size (physical width, height) and time of a panel or idle spring.
     pub spring: Option<((i32, i32), Instant)>,
     zoom: f64,
@@ -102,19 +100,17 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, artwork_only: false, art_width: 88., spring: None, zoom: 1., persist, sizing: false, side: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, asked: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
     // limits the physical window. A panel change is not a resize preference.
     fn target(&self, scale: f64, work: (u32, u32)) -> PhysicalSize<u32> {
         let factor = scale * self.zoom;
-        // The temporary tile leaves the saved width and lyrics height untouched. It takes the
-        // cover's own shape, so whatever Spotify's picture holds shows whole on every system.
+        // A temporary square leaves the saved width and lyrics height untouched.
         if self.artwork_only {
-            let w = ((self.art_width * factor).ceil() as u32).min(work.0).max(1);
-            let h = ((self.natural * factor).ceil() as u32).min(work.1).max(1);
-            return PhysicalSize::new(w, h);
+            let side = ((self.natural * factor).ceil() as u32).min(work.0).min(work.1).max(1);
+            return PhysicalSize::new(side, side);
         }
         PhysicalSize::new(
             ((self.chosen.width * factor).round() as u32).clamp(1, work.0.max(1)),
@@ -351,20 +347,4 @@ fn saved_sizes_stay_in_range() {
     assert_eq!(Chosen::parse(r#"{"width":5000,"lyricsExtra":-400}"#), Chosen { width: MAX_WIDTH, extra: MIN_EXTRA });
     assert_eq!(Chosen::parse(r#"{"width":420,"lyricsExtra":120}"#), Chosen { width: 420., extra: 120. });
     assert!(edge("se").is_some() && edge("x").is_none());
-}
-
-#[test]
-fn the_tile_takes_the_cover_shape() {
-    let work = Rect { left: 0, top: 0, right: 1920, bottom: 1032 };
-    let mut layout = Layout::new(Chosen { width: 390., extra: 0. }, false);
-    layout.artwork_only = true;
-    // A cover with Spotify's logo strip under the art: taller than wide.
-    layout.art_width = 88.;
-    layout.fit(108, false, 1.);
-    let r = layout.frame(1.25, work, None, Rect { left: 100, top: 100, right: 200, bottom: 200 });
-    assert_eq!((r.width(), r.height()), (110, 135));
-    // A square cover stays square.
-    layout.fit(88, false, 1.);
-    let r = layout.frame(1., work, None, Rect { left: 100, top: 100, right: 200, bottom: 200 });
-    assert_eq!((r.width(), r.height()), (88, 88));
 }
