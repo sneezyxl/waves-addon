@@ -494,7 +494,7 @@ fn main() {
                     }
                 }
                 s if s.starts_with("height:") => {
-                    // Private page measurement: height:<css px>:<grow>[:art]
+                    // Private page measurement: height:<css px>:<grow>[:art:<tile width css px>]
                     let mut parts = s[7..].split(':');
                     if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
                         let grow = parts.next() == Some("1");
@@ -502,6 +502,9 @@ fn main() {
                         // Animate pane expansion only. Direct manipulation follows
                         // the pointer, and screen corrections take effect immediately.
                         let artwork_only = parts.next() == Some("art");
+                        if artwork_only {
+                            app.layout.art_width = parts.next().and_then(|w| w.parse::<u32>().ok()).unwrap_or(88).clamp(56, 240) as f64;
+                        }
                         let calm = !app.reduce_motion && !app.dock.moving && !app.layout.sizing && app.ready && app.connected;
                         let idle_change = std::mem::take(&mut app.idle_change);
                         if app.layout.artwork_only != artwork_only {

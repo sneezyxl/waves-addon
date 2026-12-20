@@ -52,11 +52,18 @@
     const bottom = lowest - card.getBoundingClientRect().top
     const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
     fitLyrics(grow, height)
-    const layout = shape === 'art' ? '88:0:art' : height + ':' + (grow ? 1 : 0)
+    const layout = shape === 'art' ? tileLayout() : height + ':' + (grow ? 1 : 0)
     if (layout !== lastLayout) {
       lastLayout = layout
       send('height:' + layout)
     }
+  }
+  // The artwork tile is 88 px wide and as tall as the cover's own shape, so a cover with
+  // Spotify's logo strip under the art shows whole, the same on Windows 10 and 11.
+  function tileLayout() {
+    const img = document.querySelector('header img')
+    const shape = img && !img.hidden && img.naturalWidth ? img.naturalHeight / img.naturalWidth : 1
+    return Math.round(88 * Math.min(1.8, Math.max(0.64, shape))) + ':0:art:88'
   }
   // Give the lyrics pane whatever room the window has beyond the measured content.
   // The pane can also shrink to about 60 px before a drag closes it.
@@ -634,6 +641,8 @@
   get('#themes [value=game]').title = 'Tint the transparent background from the current cover'
   get('#scene-row').hidden = true
   cover.addEventListener('load', () => queueMicrotask(() => get('#scene').onchange()))
+  // A new cover can have another shape: refit the tile to it.
+  cover.addEventListener('load', () => measure())
   cover.addEventListener('error', () => get('#scene').onchange())
   expand.addEventListener('click', () => {
     if (!automatic) {

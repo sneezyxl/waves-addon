@@ -152,6 +152,8 @@ html[data-layout=art] main { padding:0; overflow:hidden }
 html[data-layout=art] #player > :not(header),
 html[data-layout=art] header > :not(img,#placeholder) { display:none !important }
 html[data-layout=art] header :is(img,#placeholder) { width:100%; border-radius:0; box-shadow:none }
+/* The tile takes the cover's own shape (host.js tileLayout), so nothing is cropped. */
+html[data-layout=art] header img { aspect-ratio:auto; height:auto; object-fit:fill }
 html[data-layout=banner] .actions { display:flex }
 html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }
