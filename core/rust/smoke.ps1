@@ -19,7 +19,9 @@ if (!$icon) { throw 'Missing executable icon' }
 Write-Host "Executable icon $($icon.Width)x$($icon.Height)"
 $icon.Dispose()
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))
-$proc = Start-Process -FilePath (Resolve-Path $Exe).Path -ArgumentList '--smoke' -WorkingDirectory $work.FullName -PassThru -WindowStyle Hidden
+$nonce = [guid]::NewGuid().ToString('N')
+$signal = Join-Path ([IO.Path]::GetTempPath()) "waves-$nonce.ready"
+$proc = Start-Process -Environment @{ WAVES_DEV_READY=$nonce } -FilePath (Resolve-Path $Exe).Path -ArgumentList '--smoke' -WorkingDirectory $work.FullName -PassThru -WindowStyle Hidden
 try {
     $hidden = @()
     foreach ($phase in 'visible0','hidden0','visible2','hidden2','visible4','hidden4','visible6','hidden6','visible8') {
@@ -29,6 +31,7 @@ try {
             Start-Sleep -Milliseconds 100
         }
         Start-Sleep -Milliseconds 2800
+        if ($phase -eq 'visible0' -and ![IO.File]::Exists($signal)) { throw 'Missing launcher ready signal' }
         $sample = Get-WavesSample $proc.Id
         Write-Host ("WAVES MEM {0} host={1:N2} MiB tree={2:N2} MiB processes={3} hostHandles={4}" -f $phase,$sample.hostMB,$sample.totalMB,$sample.count,$sample.handles)
         if ($phase -like 'hidden*') { $hidden += $sample }
@@ -45,4 +48,5 @@ try {
     }
 } finally {
     if (!$proc.HasExited) { $proc.Kill($true) }
+    [IO.File]::Delete($signal)
 }

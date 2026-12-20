@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+& "$PSScriptRoot/tools/test-waves-dev.ps1"
 Push-Location "$PSScriptRoot/rust"
 try {
     cargo test --locked -- --show-output

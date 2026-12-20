@@ -527,6 +527,12 @@ fn main() {
                     // The smoke test checks the full player; nobody hovers it in CI.
                     if smoke { app.script("window.setIdleMode?.(false)"); }
                     app.window.set_visible(true);
+                    if let Ok(id) = std::env::var("WAVES_DEV_READY") {
+                        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            let path = std::env::temp_dir().join(format!("waves-{id}.ready"));
+                            let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
+                        }
+                    }
                     if app.show_lyrics {
                         app.script(&format!("window.resumeLyrics?.({})", app.lyrics_on));
                     }
