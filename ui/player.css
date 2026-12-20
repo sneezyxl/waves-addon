@@ -120,6 +120,8 @@ html:not([data-layout=banner],[data-layout=art]) #lyric-style:not([hidden]):has(
 #lyric-style button[aria-pressed=true] { background:var(--ink); color:var(--paper) }
 #lyric-style small { font-size:12px; opacity:.8; text-align:right }
 #lyric-style + #lyrics { margin-top:12px }
+/* The soft edge sits behind the fill front, so a word that hasn't started stays fully
+   dim (no lit first letter) and a finished word is fully lit. */
 #lyric-style + #lyrics p[aria-current] span {
-  mask-image:linear-gradient(to right, black var(--fill), rgb(0 0 0 / .48) calc(var(--fill) + 5%));
+  mask-image:linear-gradient(to right, black calc(var(--fill) * (1 + var(--soft, .08)) - var(--soft, .08) * 100%), rgb(0 0 0 / .48) calc(var(--fill) * (1 + var(--soft, .08))));
 }
