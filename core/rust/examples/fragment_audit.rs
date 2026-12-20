@@ -29,7 +29,8 @@ fn audit(reference: &Value, annotations: &Value) -> Result<Value, &'static str> 
     }
     if ranges.is_empty() { return Err("empty reference"); }
     let mut reach = vec![0; tokens.len()];
-    let mut possible = certain.clone();
+    let mut possible = vec![false; tokens.len()];
+    let mut vocabulary = HashSet::new();
     let mut ids = HashSet::new();
     let mut song = annotations["geniusSongId"].as_u64().or(reference["song_id"].as_u64());
     let (mut unique, mut ambiguous, mut absent, mut backwards) = (0, 0, 0, 0);
@@ -44,6 +45,7 @@ fn audit(reference: &Value, annotations: &Value) -> Result<Value, &'static str> 
         if let Some(id) = item["referentId"].as_u64().or(item["id"].as_u64()) {
             if !ids.insert(id) { continue; }
         }
+        vocabulary.extend(fragment.iter().cloned());
         let mut hits = tokens.windows(fragment.len()).enumerate()
             .filter_map(|(i, window)| (window == fragment.as_slice()).then_some(i));
         let Some(first) = hits.next() else { absent += 1; continue };
@@ -74,7 +76,8 @@ fn audit(reference: &Value, annotations: &Value) -> Result<Value, &'static str> 
             if start.is_some() { timed += 1; }
         }
     }
-    Ok(json!({"lines":ranges.len(), "covered":verified.len(), "optimistic":optimistic,
+    let absent_words = tokens.iter().filter(|word| !vocabulary.contains(*word)).count();
+    Ok(json!({"absentWords":absent_words, "lines":ranges.len(), "covered":verified.len(), "optimistic":optimistic,
         "timed":timed, "joined":joined, "unique":unique, "ambiguous":ambiguous, "unmatched":absent,
         "backwards":backwards, "matchedLines":verified}))
 }
@@ -133,6 +136,7 @@ mod tests {
         assert_eq!(v["covered"],0);
         assert_eq!(v["optimistic"],2);
         assert_eq!(v["ambiguous"],1);
+        assert_eq!(v["absentWords"],1);
         assert_eq!(v["unmatched"],1);
     }
 
