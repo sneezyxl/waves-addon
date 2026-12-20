@@ -30,7 +30,7 @@ The renderer holds the current cover. Waves accepts up to 2 MiB of PNG/JPEG data
 
 ## Adaptive window
 
-Waves fits the current Windows work area and keeps its preferred size when a smaller monitor or the taskbar limits it. Docked edges stay fixed when a panel expands. Docking uses a short damped spring and respects reduced motion.
+Waves fits the Windows work area of the monitor it is on, at that monitor's own scaling, and keeps its preferred size for when a bigger screen has room. This also holds while it glides to an app's spot on another monitor or is dragged onto a smaller one. Docked edges stay fixed when a panel expands. Docking uses a short damped spring and respects reduced motion.
 
 Volume, search and appearance temporarily borrow space from lyrics. Done or Escape returns from appearance to the previous panel. Closing the microphone explicitly keeps lyrics off. Restoring an open pane never grants permission to contact LRCLIB.
 

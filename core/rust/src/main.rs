@@ -46,7 +46,7 @@ enum Action {
 }
 
 // Waves sliding into its dock slot: from, to, when it started.
-type Glide = ((i32, i32), (i32, i32), Instant);
+type Glide = (dock::Rect, dock::Rect, Instant);
 
 struct Host {
     view: Option<WebView>,
@@ -134,16 +134,6 @@ impl Host {
         if duration > 0 { now.min(duration) } else { now }
     }
 
-    // Keep Waves on its anchor after its size, the screen or the taskbar changed.
-    fn place(&self) {
-        let Some(anchor) = self.dock.anchor.filter(|_| !self.dock.moving) else { return };
-        let (Some(work), Some(now)) = (native::work_area_at(anchor.monitor), native::window_rect(&self.window)) else { return };
-        let (x, y) = anchor.place(now.width(), now.height(), work);
-        if (x, y) != (now.left, now.top) {
-            native::move_to(&self.window, x, y);
-        }
-    }
-
     // Read where the person left Waves, save it and reshape the outline to match.
     fn settle(&mut self) {
         let (Some((work, monitor)), Some(now)) = (native::work_area(&self.window), native::window_rect(&self.window)) else { return };
@@ -203,12 +193,14 @@ impl Host {
         }
         self.fit_screen();
         if self.dock.anchor == Some(spot.anchor) { return; }
-        let (Some(work), Some(now)) = (native::work_area_at(spot.anchor.monitor), native::window_rect(&self.window)) else { return };
-        let to = spot.anchor.place(now.width(), now.height(), work);
+        let (Some((work, scale)), Some(now)) = (size::Layout::screen(&self.window, Some(spot.anchor)), native::window_rect(&self.window)) else { return };
+        // Size the landing for the destination monitor, so the glide never overshoots a
+        // smaller or differently scaled screen and there is no jump when it lands.
+        let to = self.layout.frame(scale, work, Some(spot.anchor), now);
         self.dock.moving = true;
         self.auto = Some(spot.anchor);
         if self.dock.set_preview(Some(dock::Sides::of(&spot.anchor))) { self.reshape(); }
-        self.glide = Some(((now.left, now.top), to, Instant::now()));
+        self.glide = Some((now, to, Instant::now()));
     }
 
     fn reshape(&self) {
@@ -364,7 +356,9 @@ fn main() {
             }
             Event::WindowEvent {event:WindowEvent::Resized(size),..} => {
                 native::shape(&app.window, app.dock.region);
-                if !app.layout.sizing { app.place(); }
+                // Keep Waves on its anchor and inside the screen whatever resized it, including
+                // Windows rescaling it for a new DPI.
+                if !app.layout.sizing && app.layout.spring.is_none() { app.fit_screen(); }
                 if let Some(view)=&app.view {
                     let _=view.set_bounds(page::bounds(&app.window));
                 }
@@ -581,11 +575,16 @@ fn main() {
                 let resized = std::mem::take(&mut app.layout.sizing);
                 let slot = app.dock.preview.filter(|s| s.any() && !resized)
                     .and_then(|_| Some((native::work_area(&app.window)?.0, native::window_rect(&app.window)?)))
-                    .map(|(work, now)| (now, dock::snap(now, work, native::reach(&app.window))));
+                    .map(|(work, now)| {
+                        // Dragged onto a smaller or more scaled monitor, the window can be
+                        // bigger than this screen. Fit it first, then snap the fitted size.
+                        let fitted = app.layout.frame(app.window.scale_factor(), work, None, now);
+                        (now, dock::snap(fitted, work, native::reach(&app.window)))
+                    });
                 match slot {
                     // Let go near a slot: slide into it, then dock.
                     Some((now, to)) if to != now => {
-                        app.glide = Some(((now.left, now.top), (to.left, to.top), Instant::now()));
+                        app.glide = Some((now, to, Instant::now()));
                     }
                     _ => {
                         app.dock.moving = false;
@@ -632,8 +631,10 @@ fn main() {
         let mut frame = None;
         if let Some((from, to, start)) = app.glide {
             let t = if app.reduce_motion { 1. } else { start.elapsed().as_secs_f64() / dock::GLIDE.as_secs_f64() };
-            let (x, y) = dock::glide(from, to, t);
-            native::move_to(&app.window, x, y);
+            let r = dock::glide_rect(from, to, t);
+            // Always set the size too: crossing monitors mid-glide, Windows rescales the
+            // window for the new DPI, and this keeps the planned size instead.
+            native::place_sized(&app.window, r.left, r.top, r.width(), r.height());
             if t >= 1. {
                 app.glide = None;
                 app.dock.moving = false;
