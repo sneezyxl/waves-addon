@@ -2,6 +2,7 @@
 mod media;
 mod motion;
 mod audio;
+mod dial;
 mod dock;
 mod like;
 mod lyrics;
@@ -41,6 +42,8 @@ enum Action {
     Search(u64, serde_json::Value),
     Played(u64, bool, Option<String>),
     Liked(u64, like::Outcome),
+    // The micro mode dial's page has loaded.
+    DialReady,
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
     Dock(native::Placement),
@@ -90,6 +93,8 @@ struct Host {
     // Set while Waves moves itself to an app's spot, so it isn't counted as the person's move.
     auto: Option<dock::Anchor>,
     song: String,
+    // The ring of actions that opens around the held artwork tile.
+    dial: dial::Dial,
 }
 
 impl Host {
@@ -108,6 +113,7 @@ impl Host {
 
     fn sleep(&mut self, manual: bool) {
         self.layout.spring = None;
+        self.dial.release();
         self.want_spotify(false);
         self.window.set_visible(false);
         self.view.take();
@@ -346,6 +352,7 @@ fn main() {
         front: None,
         auto: None,
         song: String::new(),
+        dial: Default::default(),
     };
     if !smoke { native::watch_front(app.proxy.clone()); }
     app.fit_screen();
@@ -357,14 +364,14 @@ fn main() {
     let mut can_restore = false;
     let mut phase = 0;
     let mut deadline = None;
-    events.run(move |event,_,flow| {
+    events.run(move |event,target,flow| {
         match event {
-            Event::WindowEvent {event:WindowEvent::CloseRequested,..} => {
+            Event::WindowEvent {event:WindowEvent::CloseRequested,window_id,..} if window_id == app.window.id() => {
                 app.layout.save_now();
                 *flow = ControlFlow::Exit;
                 return;
             }
-            Event::WindowEvent {event:WindowEvent::Resized(size),..} => {
+            Event::WindowEvent {event:WindowEvent::Resized(size),window_id,..} if window_id == app.window.id() => {
                 native::shape(&app.window, app.dock.region);
                 // Keep Waves on its anchor and inside the screen whatever resized it, including
                 // Windows rescaling it for a new DPI.
@@ -457,6 +464,14 @@ fn main() {
                     mark(&format!("fail{phase}-{name}"));
                 }
                 "drag" => { let _ = app.window.drag_window(); }
+                "dial:warm" if !smoke => app.dial.warm(target, app.proxy.clone()),
+                s if s.starts_with("dial:open:") => {
+                    if let Some(angles) = app.dial.open(&app.window, &s[10..]) {
+                        app.script(&format!("window.dialRing?.({})", serde_json::json!(angles)));
+                    }
+                }
+                s if s.starts_with("dial:pick:") => app.dial.pick(s[10..].parse::<usize>().ok()),
+                s if s.starts_with("dial:close:") => app.dial.close(s[11..].parse::<usize>().ok()),
                 "resize-end" => {
                     app.layout.sizing = false;
                     app.fit_screen();
@@ -572,6 +587,7 @@ fn main() {
             Event::UserEvent(Action::Liked(n,outcome)) if n==app.epoch => {
                 app.script(&format!("window.liked?.({})", serde_json::json!(outcome.notice())));
             }
+            Event::UserEvent(Action::DialReady) => app.dial.loaded(),
             Event::UserEvent(Action::Played(n,ok,uri)) if n==app.epoch => {
                 if !ok {
                     // Spotify's Play button was not reachable. Open the result instead.
@@ -714,7 +730,8 @@ fn main() {
                 frame = Some(frame.map_or(next, |f| f.min(next)));
             }
         }
-        let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at, frame].into_iter().flatten().min();
+        app.dial.tick(Instant::now());
+        let wake = [deadline, app.idle, app.layout.save_at, app.dock.morph_at, frame, app.dial.hide_at, app.dial.drop_at].into_iter().flatten().min();
         *flow = wake.map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
     });
 }

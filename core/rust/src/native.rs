@@ -123,6 +123,18 @@ pub fn place_sized(window: &Window, x: i32, y: i32, width: i32, height: i32) {
     }
 }
 
+/// Show or hide a window without taking focus from the app in front, above other topmost windows.
+pub fn show_quietly(window: &Window, show: bool) {
+    let Some(h) = hwnd(window) else { return };
+    unsafe {
+        if show {
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
 /// What Waves' own window tells the dock about.
 pub enum Placement {
     /// The person started dragging or resizing Waves.
