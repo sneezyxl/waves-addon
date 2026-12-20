@@ -481,6 +481,11 @@ fn main() {
                         app.script(&format!("window.dialRing?.({})", serde_json::json!(angles)));
                     }
                 }
+                s if s.starts_with("dial:aim:") => {
+                    if let Some((x, y)) = s[9..].split_once(',') {
+                        if let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) { app.dial.aim(x, y); }
+                    }
+                }
                 s if s.starts_with("dial:pick:") => app.dial.pick(s[10..].parse::<usize>().ok()),
                 s if s.starts_with("dial:close:") => app.dial.close(s[11..].parse::<usize>().ok()),
                 "resize-end" => {

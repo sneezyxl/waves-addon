@@ -160,14 +160,41 @@
   window.dialRing = list => { ring = list }
   const tileMode = () => artworkOnly && root.dataset.layout === 'art'
   // The action the swipe points at: the nearest on the ring, if it is within half the spacing.
-  function pick(dx, dy) {
-    if (Math.hypot(dx, dy) < SWIPE) return -1
+  // The lit action holds until the swipe is clearly nearer another (STICK degrees) or pulled
+  // back toward the tile, so a wobbly hand doesn't flip between neighbours.
+  const STICK = 10
+  function pick(dx, dy, held = -1) {
+    const distance = Math.hypot(dx, dy)
+    if (distance < (held >= 0 ? SWIPE * 0.7 : SWIPE)) return -1
     const a = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360, list = angles()
     const gap = (x, y) => Math.abs(((x - y) % 360 + 540) % 360 - 180)
     let best = -1
     list.forEach((b, i) => { if (best < 0 || gap(a, b) < gap(a, list[best])) best = i })
     const spacing = list.length > 1 ? Math.min(...list.map((b, i) => gap(b, list[(i + 1) % list.length]))) : 360
+    if (held >= 0 && held < list.length && gap(a, list[held]) <= gap(a, list[best]) + STICK &&
+      gap(a, list[held]) <= Math.max(spacing / 2, 25) + STICK) return held
     return gap(a, list[best]) <= Math.max(spacing / 2, 25) ? best : -1
+  }
+  // The dial draws a guide line toward the pointer and magnifies what it points at. Moves are
+  // sent at most once a frame.
+  let aim = null, aimFrame = 0
+  function sendAim(dx, dy) {
+    aim = [dx, dy]
+    if (aimFrame) return
+    aimFrame = requestAnimationFrame(() => {
+      aimFrame = 0
+      if (!armed || !aim) return
+      const k = devicePixelRatio
+      send('dial:aim:' + Math.round(aim[0] * k) + ',' + Math.round(aim[1] * k))
+    })
+  }
+  function aimAt(dx, dy) {
+    const i = pick(dx, dy, picked)
+    sendAim(dx, dy)
+    if (i === picked) return
+    picked = i
+    root.dataset.gesture = dialActions[i]?.id || 'armed'
+    send('dial:pick:' + i)
   }
   function openDial(art) {
     armed = true
@@ -211,12 +238,7 @@
       if (!press || !(e.buttons & 1)) return
       const dx = e.clientX - press[0], dy = e.clientY - press[1]
       if (armed) {
-        const i = pick(dx, dy)
-        if (i !== picked) {
-          picked = i
-          root.dataset.gesture = dialActions[i]?.id || 'armed'
-          send('dial:pick:' + i)
-        }
+        aimAt(dx, dy)
         return
       }
       if (Math.hypot(dx, dy) < 5) return
@@ -227,7 +249,9 @@
     })
     art.addEventListener('pointerup', e => {
       if (!armed) { clearTimeout(hold); return }
-      const i = pick(e.clientX - press[0], e.clientY - press[1])
+      // Run exactly what is lit.
+      aimAt(e.clientX - press[0], e.clientY - press[1])
+      const i = picked
       disarm(i)
       // A gesture is not a click: keep double and triple click counting clean.
       press = null
