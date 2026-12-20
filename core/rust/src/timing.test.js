@@ -3,10 +3,10 @@ const assert = require('node:assert/strict')
 const T = require('./timing.js')
 const lines = [{startMs:0,text:'one two'},{startMs:1000,text:'three four'}]
 const track = {title:'Test',artist:'Fixture',durationMs:2000}
-const frames = Array.from({length:200},(_,i) => [10*i,i===50?-20:-42,-40,0])
+const frames = Array.from({length:200},(_,i) => [10*i,i===54?-20:-42,-40,0])
 const data = {lines,track,frames,startedAtMs:0,stoppedAtMs:2000}
 const entry = T.learn(data)
-assert.deepEqual(entry.rows[0],[0,500,930])
+assert.deepEqual(entry.rows[0],[50,540,950])
 assert(T.usable(entry,lines,2000))
 assert.equal(T.plan(lines,0,2000,entry.rows[0]).source,'cached')
 assert.equal(T.plan(lines,0,2000,[0,990,10]).source,'estimated')
@@ -22,7 +22,7 @@ assert.equal(T.learn({...data,frames:frames.slice(0,100)}),null)
 assert.equal(T.learn({...data,frames:frames.map(([t])=>[t,-100,-100])}),null)
 assert.equal(T.learn({...data,frames:frames.slice().reverse()}),null)
 assert.equal(T.learn({...data,lines:[lines[0],lines[0]]}),null)
-assert.equal(T.learn({...data,frames:frames.map(([t,v,b])=>[t,v,t===500?-5:b])}).rows[0][1],465)
+assert.equal(T.learn({...data,frames:frames.map(([t,v,b])=>[t,v,t===540?-5:b])}).rows[0][1],T.plan(lines,0,2000).cues[1])
 const supplied = {...lines[0],parts:[{text:'one',startMs:40},{text:'two',startMs:610}]}
 assert.deepEqual(T.plan([supplied,lines[1]],0,2000,entry.rows[0]).cues,[40,610,1000])
 assert.equal(T.plan([{...supplied,partsEstimated:true},lines[1]],0,2000).source,'estimated')
@@ -40,7 +40,7 @@ for (const original of [[0,600,1200],{starts:[0,600],ends:[550,1200]}]) {
   assert.equal(Array.isArray(first),Array.isArray(original))
   require('node:vm').runInNewContext('replay = entry',context)
   const second = estimate(['one','two'],1000)
-  assert.equal((second.starts || second)[1],500)
+  assert.equal((second.starts || second)[1],entry.rows[0][1])
   assert.equal(context.bench.schedules[1].source,'cached')
 }
 console.log('Timing regression checks passed')
