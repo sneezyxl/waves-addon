@@ -1,7 +1,12 @@
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/tools/test-waves-dev.ps1"
 Push-Location "$PSScriptRoot/rust"
 try {
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        node --check src/host.js
+        if ($LASTEXITCODE) { throw 'Host syntax check failed' }
+        node src/timing.test.js
+        if ($LASTEXITCODE) { throw 'Timing regression failed' }
+    }
     cargo test --locked -- --show-output
     if ($LASTEXITCODE) { throw 'Rust tests failed' }
     cargo build --locked

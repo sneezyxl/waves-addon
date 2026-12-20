@@ -16,8 +16,82 @@
   quit.id = 'quitPlayer'
   quit.type = 'button'
   quit.textContent = 'Quit Waves'
-  appearance.append(quit)
+  // LRCLIB permission, asked once and remembered. Waves never grants it on its own.
+  // It gives exact line timing to Spotify's lyrics and is the backup when Spotify has none.
+  const timing = document.createElement('button')
+  timing.id = 'lrclibTiming'
+  timing.type = 'button'
+  timing.title = 'Send song title, artist, album and duration to LRCLIB for exact lyric timing'
+  let allowed = false
+  try { allowed = localStorage.getItem('waves.lrclib') === '1' } catch {}
+  function allowLrclib(on) {
+    allowed = on
+    try { on ? localStorage.setItem('waves.lrclib','1') : localStorage.removeItem('waves.lrclib') } catch {}
+    send(on ? 'lrclib:allow' : 'lrclib:deny')
+    timing.textContent = 'Exact lyric timing (LRCLIB): ' + (on ? 'On' : 'Off')
+    timing.setAttribute('aria-pressed', String(on))
+  }
+  timing.onclick = () => allowLrclib(!allowed)
+  allowLrclib(allowed)
+  // One-song karaoke timing benchmark (see "Timing benchmark" below).
+  const benchButton = document.createElement('button')
+  benchButton.id = 'timingBench'
+  benchButton.type = 'button'
+  benchButton.textContent = 'Record timing benchmark'
+  benchButton.title = 'For one song: log when each word lights up and how loud the vocals are, then save a file'
+  appearance.append(timing, benchButton, quit)
   quit.onclick = document.querySelector('#quitWaiting').onclick = () => send('close')
+
+  // Waves Dev updates (core/rust/src/update.rs): a section in Settings and a Restart / Later bar.
+  const updates = document.createElement('section')
+  updates.id = 'updates'
+  updates.setAttribute('aria-label', 'Updates')
+  updates.innerHTML = '<label><input type="checkbox">Get new builds automatically</label>' +
+    '<div class="build"><span></span><button type="button" data-u="check">Check now</button></div>' +
+    '<button type="button" class="back" data-u="previous" hidden>Go back a build</button>'
+  appearance.insertBefore(updates, quit)
+  const updateText = updates.querySelector('.build span')
+  const updateToggle = updates.querySelector('input')
+  const back = updates.querySelector('.back')
+  const bar = document.createElement('div')
+  bar.id = 'updateBar'
+  bar.setAttribute('role', 'alert')
+  bar.hidden = true
+  bar.innerHTML = '<span></span><button type="button" data-u="restart">Restart</button>' +
+    '<button type="button" data-u="later">Later</button>'
+  document.body.append(bar)
+  updateToggle.onchange = () => send(updateToggle.checked ? 'update:on' : 'update:off')
+  for (const b of document.querySelectorAll('#updates [data-u=check], #updateBar button')) {
+    b.onclick = () => {
+      if (b.dataset.u === 'restart' || b.dataset.u === 'later') bar.hidden = true
+      send('update:' + b.dataset.u)
+    }
+  }
+  // Going back restarts Waves, so it takes a second press within a few seconds.
+  let backTimer
+  const resetBack = () => { clearTimeout(backTimer); delete back.dataset.armed; back.textContent = 'Go back a build' }
+  back.onclick = () => {
+    if (!back.dataset.armed) {
+      back.dataset.armed = ''
+      back.textContent = 'Press again to restart on the previous build'
+      backTimer = setTimeout(resetBack, 4000)
+      return
+    }
+    resetBack()
+    back.disabled = true
+    send('update:previous')
+  }
+  window.updateState = s => {
+    updateText.textContent = 'Build ' + s.build + (s.note ? ' · ' + s.note : '')
+    updateToggle.checked = s.on
+    updateToggle.disabled = s.local
+    updates.querySelector('[data-u=check]').hidden = !s.on || s.local
+    back.hidden = !s.previous
+    back.disabled = false
+    bar.firstChild.textContent = 'Update ready · ' + s.ready
+    bar.hidden = !s.ready
+  }
+
   settings.addEventListener('click', () => {
     settings.title = appearance.hidden ? 'Appearance settings' : 'Done'
     settings.setAttribute('aria-label', settings.title)
@@ -309,6 +383,132 @@
       }, 100)
     }
   }
+
+  // Timing benchmark. For one song, logs when each karaoke word starts and finishes
+  // lighting up, next to Spotify's vocal and bass loudness every 10 ms (core measures
+  // it from Spotify's audio only while this runs; no sound is kept). Saved as one
+  // JSON file in %APPDATA%\Waves to compare the fill with where the voice really is.
+  let bench = null, pendingSave = null
+  // SMTC may correct duration on Play, which changes the host's track ID.
+  // Keep capture alive across that correction, without changing player identity.
+  function continueBench(p) {
+    const t = bench.track
+    if (!['title','artist','album'].every(k => t[k] === p[k]) ||
+        Math.abs(t.durationMs - p.durationMs) > 1500) return false
+    if (bench.corrections.length < 32) bench.corrections.push({
+      at:Math.round(songNow()), from:t.durationMs, to:p.durationMs
+    })
+    // The next track update clears displayed before the repeat tick arrives.
+    // Keep the previous rows by reference until the new set is populated.
+    if (displayed.length) bench.lastLines = displayed
+    if (bench.frames.length && bench.frames.at(-1)[0] >= t.durationMs - 2000)
+      bench.beforeReset = {lines:displayed.length ? displayed : bench.lastLines, durationMs:t.durationMs}
+    t.durationMs = p.durationMs
+    return true
+  }
+  const songNow = () => anchor ? anchor.positionMs + (anchor.playing ? performance.now() - anchor.at : 0) : 0
+  function benchLabel(text) { benchButton.textContent = text }
+  function startBench() {
+    if (!current) return notify('Play a song first')
+    if (pendingSave) return notify('Waiting for benchmark save')
+    bench = {version: 2, corrections: [], batches: 0, schedules: [], revisions: [], frameFields: ['ms','voiceDb','bassDb','fluxDb','bandsDb'], track: {title: current.title, artist: current.artist, album: current.album,
+      durationMs: current.durationMs}, startedAtMs: Math.round(songNow()), frames: [], words: {}, mode: '', taps: []}
+    recordRevision(displayed)
+    if (activeSchedule) bench.schedules.push(activeSchedule)
+    if (!appearance.hidden) settings.click()
+    benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
+    send('bench:on')
+    benchLabel('Recording song audio · press here to stop and save')
+    benchButton.setAttribute('aria-pressed', 'true')
+    notify('Recording the song for the timing check · taps optional')
+  }
+  function stopBench(reason = 'manual', position = songNow()) {
+    if (!bench) return
+    const data = bench
+    bench = null
+    benchObserver.disconnect()
+    send('bench:off')
+    benchButton.removeAttribute('aria-pressed')
+    data.stopReason = reason
+    data.stoppedAtMs = Math.round(position)
+    const prior = reason === 'repeat' && data.beforeReset
+    const source = prior?.lines || (displayed.length ? displayed : data.lastLines) || []
+    if (prior) data.track.durationMs = prior.durationMs
+    delete data.beforeReset
+    delete data.lastLines
+    data.lines = source.map(line => ({startMs: line.startMs, endMs: line.endMs, text: line.text,
+      partsEstimated: line.partsEstimated,
+      parts: Array.isArray(line.parts) ? line.parts.map(p => ({startMs: p.startMs, text: p.text})) : undefined}))
+    try {
+      data.plan = WavesTiming.learn(data)
+      if (data.plan) remember(data.plan)
+    } catch { data.analysisFailed = true }
+    data.words = Object.entries(data.words).map(([key, w]) => ({line: +key.split(':')[0], word: +key.split(':')[1], ...w}))
+    pendingSave = {count:data.frames.length, reason}
+    benchLabel('Saving benchmark…')
+    send('bench:save:' + JSON.stringify(data))
+  }
+  window.benchSaved = path => {
+    const {count,reason} = pendingSave || {}
+    pendingSave = null
+    const status = !path ? 'Benchmark save failed' : count
+      ? 'Saved ' + count + ' frames' : 'No frames · diagnostic saved'
+    benchLabel(status + ' · ' + reason)
+    benchButton.title = path || status
+    notify(status + ' · ' + reason)
+  }
+  window.benchFrames = ({frames, ago, taps = [], first = 0}) => {
+    if (!bench) return
+    if (ago < 0) return stopBench('capture-error')
+    bench.batches++
+    if (!anchor?.playing) return
+    // Key taps are read by core in any app, so they count even when Waves isn't focused.
+    for (const tapAgo of taps) mark(songNow() - Math.max(0, tapAgo))
+    const end = songNow() - Math.max(0, ago)
+    // Ties the saved WAV to song time: frame `first` (10 ms each, 160 samples at 16 kHz)
+    // is the first frame of this batch.
+    if (frames.length) (bench.audioSync ??= []).push([first, Math.round(end - (frames.length - 1) * 10)])
+    frames.forEach((frame, i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), ...frame]))
+  }
+  // When each word span's fill starts (above 0) and completes (100%).
+  const benchObserver = new MutationObserver(records => {
+    if (!bench) return
+    const t = Math.round(songNow())
+    for (const record of records) {
+      const span = record.target
+      const row = span.parentElement
+      if (span.tagName !== 'SPAN' || !row?.matches('p')) continue
+      const fill = parseFloat(span.style.getPropertyValue('--fill'))
+      const key = [...lyrics.children].indexOf(row) + ':' + [...row.children].indexOf(span)
+      if (key.startsWith('-1:') || key.endsWith(':-1')) continue
+      const w = bench.words[key] ??= {text: span.textContent}
+      if (fill > 0 && w.litMs === undefined) w.litMs = t
+      if (fill >= 100 && w.fullMs === undefined) w.fullMs = t
+      bench.mode = get('#lyric-style small')?.textContent || bench.mode
+    }
+  })
+  benchButton.onclick = () => bench ? stopBench() : startBench()
+  // Tap along: while a benchmark records, tap any key (in any app; core reads the
+  // keys) or click the lyrics the moment each word starts in your ears. The taps
+  // are the reference the highlight is measured against.
+  function mark(songMs) {
+    if (!bench) return
+    const row = lyrics.querySelector('p[aria-current]')
+    bench.taps.push([Math.round(songMs), row ? [...lyrics.children].indexOf(row) : -1])
+    benchLabel(`Recording · ${bench.taps.length} taps · press here to stop and save`)
+    lyrics.classList.remove('tapped')
+    void lyrics.offsetWidth
+    lyrics.classList.add('tapped')
+  }
+  // Keys pressed while Waves has focus are swallowed so they don't also act on the
+  // player; core already counted them.
+  document.addEventListener('keydown', e => {
+    if (!bench || e.ctrlKey || e.altKey || e.metaKey || e.key === 'Tab' || e.key === 'Escape') return
+    e.preventDefault(); e.stopImmediatePropagation()
+  }, true)
+  lyrics.addEventListener('pointerdown', e => {
+    if (e.button === 0 && bench && !panel.hidden) mark(songNow() - Math.max(0, performance.now() - e.timeStamp))
+  })
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.
@@ -629,11 +829,12 @@
       if (spotifyState !== 'on') lyrics.replaceChildren()
       return
     }
+    if (!active && allowed) { active = true; send('lyrics:on') }
     if (!active) {
       const permit = document.createElement('button')
       permit.id = 'fetchLyrics'
       permit.textContent = 'Load synced lyrics'
-      permit.onclick = () => { active = true; send('lyrics:on'); loadLines() }
+      permit.onclick = () => { allowLrclib(true); active = true; send('lyrics:on'); loadLines() }
       lyrics.replaceChildren('While lyrics are open, send song title, artist, album and duration to LRCLIB.',permit)
       return
     }
@@ -658,6 +859,16 @@
   const receive = makePlayer(command => {
     if (!panel.hidden) send(JSON.stringify(command))
   }, sampleCover)
+  // Click a lyric line to jump the song to it. Only lines with a real start:
+  // lines Spotify hasn't reached yet can sit at the song's end.
+  lyrics.addEventListener('click', e => {
+    const row = e.target.closest?.('#lyrics > p')
+    // While a benchmark records, clicks are taps, not seeks.
+    if (bench || !row || panel.hidden || getSelection()?.toString()) return
+    const line = displayed[[...lyrics.children].indexOf(row)]
+    if (!Number.isFinite(line?.startMs) || !current || line.startMs >= current.durationMs - 1000) return
+    send(JSON.stringify({type:'player_seek',payload:{positionMs:Math.max(0, Math.round(line.startMs))}}))
+  })
   get('#themes [value=game]').textContent = 'Adaptive art'
   get('#themes [value=game]').title = 'Tint the transparent background from the current cover'
   get('#scene-row').hidden = true
@@ -685,15 +896,69 @@
   // makePlayer retains the supplied array. Spotify reissues the same text with
   // revised times at every highlight. Reuse the rows so the player's normal
   // timeline path can smoothly center the next line without resetting scroll.
-  let displayed = []
+  let displayed = [], replay = null, activeSchedule = null
+  let plans = []
+  function remember(plan) {
+    plans = [plan,...plans.filter(p => p.key !== plan.key)].slice(0,12)
+  }
+  window.restoreTiming = entries => { if (Array.isArray(entries)) plans = entries.filter(p => typeof p?.key === 'string' && Array.isArray(p.starts) && Array.isArray(p.rows)) }
+  function recordRevision(lines) {
+    if (!bench) return
+    const starts = lines.map(l => l.startMs)
+    const previous = bench.revisions.at(-1)?.starts
+    if (previous?.length === starts.length && previous.every((v,i) => v === starts[i])) return
+    bench.revisions.push({at:Math.round(songNow()), starts})
+  }
+
+  // The embedded player calls estimateCues after marking its current row.
+  // Keep its native estimator as the fallback for unknown rows and previews.
+  const estimateDefault = window.estimateCues
+  window.estimateCues = (words, span, pace) => {
+    const original = estimateDefault(words,span,pace)
+    const row = lyrics.querySelector('p[aria-current="true"]')
+    const i = row ? Array.prototype.indexOf.call(lyrics.children,row) : -1
+    const line = displayed[i]
+    if (!line || !current) return original
+    const p = WavesTiming.plan(displayed,i,current.durationMs,replay?.rows[i])
+    const use = p && WavesTiming.valid(p.cues,words.length,span)
+    if (!use) return original
+    // The karaoke preview has separate starts and ends (including rests).
+    // Preserve its phrasing on the first pass, compressing open lines only.
+    const split = !Array.isArray(original)
+    let offsets = p.cues, ends = offsets.slice(1)
+    if (split && (p.source === 'pace' || p.source === 'estimated')) {
+      const scale = Math.min(1, offsets.at(-1) / Math.max(1,original.ends.at(-1)))
+      const rescale = t => Math.round(t*scale)
+      ends = original.ends.map(rescale)
+      offsets = [...original.starts.map(rescale),ends.at(-1)]
+    }
+    activeSchedule = {at:Math.round(songNow()), line:i, startMs:line.startMs, span,
+      source:p.source, offsets, ends}
+    if (bench) bench.schedules.push(activeSchedule)
+    return split ? {starts:offsets.slice(0,-1),ends} : offsets
+  }
   function showLines(event) {
     const {lines, trackId} = event.payload
     if (trackId !== current?.trackId) return
     requested = true
+    if (bench && displayed.length) bench.lastLines = displayed
+    recordRevision(lines)
+    const timingKey = plans.length && WavesTiming.key(current,lines)
+    const cached = plans.length && plans.find(p => p.key === timingKey)
+    replay = cached && !lines.some(l => l.parts?.length && !l.partsEstimated) &&
+      WavesTiming.usable(cached,lines,current.durationMs) ? cached : null
+    if (replay) lines.forEach((l,i) => { l.startMs = replay.starts[i] })
     if (lines.length && displayed.length === lines.length &&
         lyrics.childElementCount === lines.length && lyrics.firstElementChild.matches('p') &&
         lines.every((line, i) => line.text === displayed[i].text)) {
-      lines.forEach((line, i) => { displayed[i].startMs = line.startMs })
+      lines.forEach((line, i) => {
+        const row = displayed[i]
+        row.startMs = line.startMs
+        for (const key of ['endMs', 'parts', 'partsEstimated']) {
+          if (key in line) row[key] = line[key]
+          else delete row[key]
+        }
+      })
       if (anchor && !anchor.playing) receive({type:'timeline_tick', payload:anchor})
       return
     }
@@ -702,6 +967,8 @@
   }
   window.deliver = event => {
     if (!event) {
+      stopBench('session-lost')
+      activeSchedule = replay = null
       beforeSettings = null
       clearTimeout(pendingDouble)
       artworkOnly = expanded = false
@@ -721,10 +988,12 @@
     }
     const p = event.payload
     const changed = event.type === 'track_updated' && current?.trackId !== p.trackId
+    if (changed && bench && !continueBench(p)) stopBench('track-change')
     if (changed) {
       panel.removeAttribute('data-paused')
       stopClock()
       current = p
+      activeSchedule = replay = null
       displayed = []
       requested = false
       if (!library.hidden) temporarily(() => save.click())
@@ -741,6 +1010,13 @@
     }
     if (changed && idle) peek()
     if (event.type === 'timeline_tick') {
+      if (bench && current.durationMs > 0) {
+        const prior = Math.max(anchor?.positionMs || 0, bench.frames.at(-1)?.[0] || 0)
+        if (p.positionMs >= current.durationMs) stopBench('ended',p.positionMs)
+        else if (prior >= current.durationMs - 2000 && prior > p.positionMs + 2000 && p.positionMs < 1500)
+          stopBench('repeat',Math.min(bench.beforeReset?.durationMs ?? current.durationMs, Math.max(prior,songNow())))
+        else if (bench.beforeReset && p.positionMs > 2000) delete bench.beforeReset
+      }
       if (current?.durationMs > 0) {
         document.documentElement.style.setProperty('--waves-progress', Math.min(1, p.positionMs / current.durationMs).toFixed(4))
       }

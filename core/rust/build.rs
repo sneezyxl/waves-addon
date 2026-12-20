@@ -69,8 +69,24 @@ fn resources()->String {
     rc
 }
 
+// Actions builds know their commit. Waves Dev compares it with the newest main build.
+// Local builds have none, and in-app updates stay off for them.
+fn commit() {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let sha=env::var("GITHUB_SHA").unwrap_or_default();
+    let valid=sha.len()==40 && sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    let time=valid.then(|| Command::new("git").args(["log","-1","--format=%ct",&sha]).output().ok())
+        .flatten().filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|t| t.trim().to_owned()).filter(|t| t.parse::<u64>().is_ok());
+    let (sha,time)=match time { Some(t) => (sha,t), None => (String::new(),String::new()) };
+    println!("cargo:rustc-env=WAVES_COMMIT={sha}");
+    println!("cargo:rustc-env=WAVES_COMMIT_TIME={time}");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    commit();
     let dir=PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let sizes=[16u32,24,32,48,64];
     let mut ico=vec![0,0,1,0,sizes.len() as u8,0];

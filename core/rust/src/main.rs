@@ -2,6 +2,7 @@
 mod media;
 mod motion;
 mod audio;
+mod bench;
 mod dial;
 mod dock;
 mod like;
@@ -13,6 +14,7 @@ mod shelf;
 mod size;
 mod spots;
 mod spotify_lyrics;
+mod update;
 mod worker;
 
 use media::{Control, Output};
@@ -48,9 +50,15 @@ enum Action {
     DialReady,
     Refocus,
     SpotifyLyrics(spotify_lyrics::State),
+    // Vocal/bass loudness from Spotify's audio during a timing benchmark.
+    Bench(bench::Report),
     Dock(native::Placement),
     // The app now in front (its exe name), or None when it can't be read.
     Front(Option<String>),
+    // A Waves Dev check finished.
+    Update(update::Status),
+    // The updated (or previous) player this one started did or didn't show its UI.
+    Restarted(bool),
 }
 
 // Waves sliding into its dock slot: from, to, when it started.
@@ -80,6 +88,9 @@ struct Host {
     spotify_tx: Option<std::sync::mpsc::Sender<bool>>,
     spotify_wanted: bool,
     spotify_lines: spotify_lyrics::Timing,
+    // The person allowed LRCLIB lookups (remembered by the page), and the track last asked.
+    lrclib_ok: bool,
+    lrclib_asked: Option<String>,
     spotify_status: &'static str,
     lyric_status: Option<String>,
     // Last known playback clock: position, playing, when it was received, duration.
@@ -97,6 +108,22 @@ struct Host {
     song: String,
     // The ring of actions that opens around the held artwork tile.
     dial: dial::Dial,
+    updates: Updates,
+}
+
+// Waves Dev in-app updates. See update.rs.
+#[derive(Default)]
+struct Updates {
+    tx: Option<std::sync::mpsc::Sender<update::Job>>,
+    on: bool,
+    note: String,
+    ready: Option<update::Build>,
+    // The build the person said Later to. It is offered again on the next launch.
+    later: Option<String>,
+    // While the swapped-in player starts: the file it came from and whether it is a step back.
+    restarting: Option<(std::path::PathBuf, bool)>,
+    // Shown once the page is back after a failed restart.
+    notice: Option<String>,
 }
 
 impl Host {
@@ -217,6 +244,88 @@ impl Host {
         if self.dock.set_preview(Some(dock::Sides::of(&spot.anchor))) { self.reshape(); }
         let m = motion::Motion::new(now, to, (0., 0.), motion::DOCK, work);
         self.glide = Some((m, Instant::now()));
+    }
+
+    fn push_update(&self) {
+        let u = &self.updates;
+        let ready = u.ready.as_ref().filter(|b| u.later.as_deref() != Some(b.commit.as_str()));
+        let previous = update::Files::here().is_some_and(|f| f.previous.is_file());
+        let state = serde_json::json!({
+            "build": update::short(update::COMMIT),
+            "local": update::COMMIT.is_empty(),
+            "on": u.on,
+            "note": u.note,
+            "ready": ready.map(|b| update::short(&b.commit)),
+            "previous": previous && !update::COMMIT.is_empty(),
+        });
+        self.script(&format!("window.updateState?.({state})"));
+    }
+
+    fn set_updates(&mut self, on: bool) {
+        let mut prefs = update::Prefs::load();
+        prefs.enabled = Some(on);
+        prefs.save();
+        self.updates.on = on;
+        if on && self.updates.tx.is_none() && !update::COMMIT.is_empty() {
+            self.updates.tx = Some(update::start(self.proxy.clone(), true));
+            self.updates.note = "Checking for a newer build".into();
+        } else if !on {
+            if let Some(tx) = self.updates.tx.take() { let _ = tx.send(update::Job::Stop); }
+            self.updates.ready = None;
+            self.updates.note = String::new();
+        }
+        self.push_update();
+    }
+
+    // Put the new (or previous) build in place, start it, and hand over once it shows its UI.
+    fn restart(&mut self, back: bool) {
+        if self.updates.restarting.is_some() { return; }
+        let Some(files) = update::Files::here() else { return };
+        let candidate = if back {
+            if !files.previous.is_file() { self.script("notify('No previous build here')"); return; }
+            files.previous.clone()
+        } else {
+            match &self.updates.ready {
+                Some(b) if update::still_valid(&files.staged, b) => files.staged.clone(),
+                _ => {
+                    self.updates.ready = None;
+                    self.push_update();
+                    self.script("notify('Update not ready. Check again.')");
+                    return;
+                }
+            }
+        };
+        if files.swap_in(&candidate).is_err() {
+            self.script("notify('Cannot replace Waves here. Is the folder read-only?')");
+            return;
+        }
+        self.layout.save_now();
+        self.sleep(true);
+        native::release_instance();
+        self.updates.restarting = Some((candidate, back));
+        update::launch(files.current, self.proxy.clone());
+    }
+
+    fn restarted(&mut self, ok: bool) -> bool {
+        let Some((candidate, back)) = self.updates.restarting.take() else { return false };
+        let mut prefs = update::Prefs::load();
+        if ok {
+            // After stepping back, don't offer the build just left until a newer one exists.
+            if back { prefs.skip = Some(update::COMMIT.to_owned()); prefs.save(); }
+            return true;
+        }
+        let restored = update::Files::here().is_some_and(|f| f.swap_back(&candidate).is_ok());
+        if !back {
+            if let Some(b) = self.updates.ready.take() { prefs.skip = Some(b.commit); prefs.save(); }
+        }
+        native::first_instance();
+        self.updates.notice = Some(if restored {
+            format!("That build didn't start. Still on {}", update::short(update::COMMIT))
+        } else {
+            "That build didn't start. Reopen Waves".into()
+        });
+        self.show();
+        false
     }
 
     fn reshape(&self) {
@@ -344,6 +453,8 @@ fn main() {
         spotify_tx: None,
         spotify_wanted: false,
         spotify_lines: Default::default(),
+        lrclib_ok: false,
+        lrclib_asked: None,
         spotify_status: "waiting",
         lyric_status: None,
         clock: (0, false, Instant::now(), 0),
@@ -355,13 +466,29 @@ fn main() {
         auto: None,
         song: String::new(),
         dial: Default::default(),
+        updates: Default::default(),
     };
+    if !smoke {
+        let on = update::Files::here().is_some_and(|f| update::default_on(update::Prefs::load().enabled, &f.current));
+        app.updates.on = on;
+        if update::COMMIT.is_empty() { app.updates.note = "Local build. Updates come with main builds".into(); }
+        else if on { app.updates.tx = Some(update::start(app.proxy.clone(), true)); }
+    }
     if !smoke { native::watch_front(app.proxy.clone()); }
     app.fit_screen();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
     let volume_tx=audio::start(app.proxy.clone());
     let lyric_tx=lyrics::start(app.proxy.clone());
+    // Captures audio only between bench:on and bench:off (one benchmark song).
+    let bench_tx=(!smoke).then(|| {
+        let proxy=app.proxy.clone();
+        bench::start(move |report| { let _=proxy.send_event(Action::Bench(report)); })
+    });
+    let capture_control = bench_tx.clone();
+    let stop_capture = move || {
+        if let Some(tx) = &capture_control { let _ = tx.try_send(false); }
+    };
     let search_tx=search::start(app.proxy.clone());
     let mut can_restore = false;
     let mut phase = 0;
@@ -416,6 +543,13 @@ fn main() {
                 }
                 "lyrics:on" => app.lyrics_on = true,
                 "lyrics:off" => app.lyrics_on = false,
+                "bench:on" | "bench:off" => if let Some(tx)=&bench_tx { let _=tx.try_send(msg == "bench:on"); },
+                s if s.starts_with("bench:save:") => {
+                    let saved = bench::save(&s["bench:save:".len()..]).map(|p| p.display().to_string());
+                    app.script(&format!("window.benchSaved && benchSaved({})", serde_json::json!(saved)));
+                }
+                "lrclib:allow" => app.lrclib_ok = true,
+                "lrclib:deny" => { app.lrclib_ok = false; app.lrclib_asked = None; }
                 "lyrics" if !smoke => {
                     if let Some((id,path))=&app.track {
                         if lyric_tx.try_send((n,id.clone(),path.clone())).is_err() {
@@ -474,6 +608,22 @@ fn main() {
                     let name: String = s[11..].chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(80).collect();
                     mark(&format!("fail{phase}-{name}"));
                 }
+                "update:check" if !smoke => {
+                    if let Some(tx) = &app.updates.tx {
+                        app.updates.later = None;
+                        app.updates.note = "Checking for a newer build".into();
+                        let _ = tx.send(update::Job::Check);
+                        app.push_update();
+                    }
+                }
+                "update:on" if !smoke => app.set_updates(true),
+                "update:off" if !smoke => app.set_updates(false),
+                "update:later" => {
+                    app.updates.later = app.updates.ready.as_ref().map(|b| b.commit.clone());
+                    app.push_update();
+                }
+                "update:restart" if !smoke => app.restart(false),
+                "update:previous" if !smoke => app.restart(true),
                 "drag" => { let _ = app.window.drag_window(); }
                 "dial:warm" if !smoke => app.dial.warm(target, app.proxy.clone()),
                 s if s.starts_with("dial:open:") => {
@@ -523,6 +673,12 @@ fn main() {
                 }
                 "ready" if !app.ready => {
                     app.ready = true;
+                    if !smoke {
+                        let plans = bench::cache();
+                        if !plans.is_empty() {
+                            app.script(&format!("window.restoreTiming?.({})", serde_json::json!(plans)));
+                        }
+                    }
                     app.script(&app.dock.script());
                     // The smoke test checks the full player; nobody hovers it in CI.
                     if smoke { app.script("window.setIdleMode?.(false)"); }
@@ -535,6 +691,10 @@ fn main() {
                     }
                     if app.show_lyrics {
                         app.script(&format!("window.resumeLyrics?.({})", app.lyrics_on));
+                    }
+                    app.push_update();
+                    if let Some(text) = app.updates.notice.take() {
+                        app.script(&format!("notify({})", serde_json::json!(text)));
                     }
                     if let Some(tx) = &app.tx {
                         let _ = tx.send(Request::Visible(n,true));
@@ -578,6 +738,16 @@ fn main() {
                             }
                             SyncUpdate::Keep => {}
                         }
+                        // With the person's permission, fetch LRCLIB's timed lines once per
+                        // song so lines start and end on time.
+                        if app.lrclib_ok && !smoke && app.spotify_lines.synced(&id) &&
+                            app.lrclib_asked.as_deref()!=Some(id.as_str()) {
+                            if let Some((_,path))=app.track.as_ref().filter(|t| t.0==id) {
+                                if lyric_tx.try_send((app.epoch,id.clone(),path.clone())).is_ok() {
+                                    app.lrclib_asked=Some(id.clone());
+                                }
+                            }
+                        }
                     }
                 }
                 spotify_lyrics::State::Off(why) => {
@@ -587,6 +757,16 @@ fn main() {
                     app.script(&format!("window.spotifyLyrics?.(false,{},{closed})",serde_json::json!(why)));
                 }
             },
+            // While Spotify's own lyrics show, LRCLIB only supplies timing.
+            Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
+                app.spotify_wanted && app.spotify_lines.synced(&id) => {
+                app.lyric_status = Some(format!("{} ({} ms, timing only)", outcome.label(), ms));
+                if let Some(rows)=lines {
+                    if let Some(out)=app.spotify_lines.set_reference(&id,&rows,app.clock.3) {
+                        app.media(Output::Event(lyrics::event(&id,out)));
+                    }
+                }
+            }
             // Discard late results after closing the pane or restoring Spotify sync.
             Event::UserEvent(Action::Lyrics(n,id,lines,outcome,ms)) if n==app.epoch && app.ready &&
                 app.spotify_wanted && app.lyrics_on && !app.spotify_lines.synced(&id) &&
@@ -619,6 +799,10 @@ fn main() {
                     let opened=uri.is_some_and(|u| native::open_spotify(&u));
                     app.script(if opened { "notify('Opened in Spotify')" } else { "notify('Could not play that. Search again.')" });
                 }
+            }
+            Event::UserEvent(Action::Bench(report)) if app.ready => {
+                app.script(&format!("window.benchFrames && benchFrames({})",
+                    serde_json::json!({"frames": report.frames, "ago": report.ago_ms, "taps": report.taps_ago_ms, "first": report.first_frame})));
             }
             Event::UserEvent(Action::Media(n,output)) if n == app.epoch && !app.hidden => app.media(output),
             Event::UserEvent(Action::Key(c)) => app.command(c),
@@ -679,18 +863,36 @@ fn main() {
             }
             Event::UserEvent(Action::Front(front)) => app.front(front),
             Event::UserEvent(Action::CanRestore) => can_restore = true,
+            Event::UserEvent(Action::Update(status)) if app.updates.on => {
+                match status {
+                    update::Status::Ready(build) => {
+                        app.updates.note = format!("Update ready: {}", update::short(&build.commit));
+                        app.updates.ready = Some(build);
+                    }
+                    update::Status::UpToDate => {
+                        app.updates.note = "Up to date".into();
+                        app.updates.ready = None;
+                    }
+                    update::Status::Failed(why) => app.updates.note = why.into(),
+                }
+                if app.ready { app.push_update(); }
+            }
+            Event::UserEvent(Action::Restarted(ok)) => {
+                if app.restarted(ok) { *flow = ControlFlow::Exit; return; }
+            }
+            Event::UserEvent(Action::Hide) if app.updates.restarting.is_some() => {}
             Event::UserEvent(Action::Hide) => {
-                if app.view.is_some() { app.sleep(true); } else { app.show(); }
+                if app.view.is_some() { stop_capture(); app.sleep(true); } else { app.show(); }
             }
             _ => {}
         }
-        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { app.sleep(false); } }
+        if app.idle.is_some_and(|at| Instant::now()>=at) { app.idle = None; if can_restore { stop_capture(); app.sleep(false); } }
         if smoke && deadline.is_some_and(|at| Instant::now()>=at) {
             deadline = None;
             match phase {
                 0 | 2 | 4 | 6 => {
                     assert!(native::has_webview(&app.window), "missing WebView container");
-                    app.sleep(true);
+                    stop_capture(); app.sleep(true);
                     assert!(!native::has_webview(&app.window), "orphaned WebView container");
                     mark(&format!("hidden{phase}"));
                     deadline = Some(Instant::now()+Duration::from_secs(6));
