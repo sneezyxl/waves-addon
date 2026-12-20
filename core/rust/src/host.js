@@ -19,15 +19,17 @@
   appearance.append(quit)
   quit.onclick = document.querySelector('#quitWaiting').onclick = () => send('close')
 
-  // Waves Dev updates (core/rust/src/update.rs): a line in Settings and a Restart / Later bar.
-  const updates = document.createElement('div')
+  // Waves Dev updates (core/rust/src/update.rs): a section in Settings and a Restart / Later bar.
+  const updates = document.createElement('section')
   updates.id = 'updates'
-  updates.innerHTML = '<span></span><label><input type="checkbox">Dev updates</label>' +
-    '<button type="button" data-u="check">Check now</button>' +
-    '<button type="button" data-u="previous" hidden>Previous build</button>'
+  updates.setAttribute('aria-label', 'Updates')
+  updates.innerHTML = '<label><input type="checkbox">Get new builds automatically</label>' +
+    '<div class="build"><span></span><button type="button" data-u="check">Check now</button></div>' +
+    '<button type="button" class="back" data-u="previous" hidden>Go back a build</button>'
   appearance.insertBefore(updates, quit)
-  const updateText = updates.querySelector('span')
+  const updateText = updates.querySelector('.build span')
   const updateToggle = updates.querySelector('input')
+  const back = updates.querySelector('.back')
   const bar = document.createElement('div')
   bar.id = 'updateBar'
   bar.setAttribute('role', 'alert')
@@ -36,24 +38,37 @@
     '<button type="button" data-u="later">Later</button>'
   document.body.append(bar)
   updateToggle.onchange = () => send(updateToggle.checked ? 'update:on' : 'update:off')
-  for (const b of document.querySelectorAll('#updates button, #updateBar button')) {
+  for (const b of document.querySelectorAll('#updates [data-u=check], #updateBar button')) {
     b.onclick = () => {
-      if (b.dataset.u === 'previous') b.disabled = true
       if (b.dataset.u === 'restart' || b.dataset.u === 'later') bar.hidden = true
       send('update:' + b.dataset.u)
     }
+  }
+  // Going back restarts Waves, so it takes a second press within a few seconds.
+  let backTimer
+  const resetBack = () => { clearTimeout(backTimer); delete back.dataset.armed; back.textContent = 'Go back a build' }
+  back.onclick = () => {
+    if (!back.dataset.armed) {
+      back.dataset.armed = ''
+      back.textContent = 'Press again to restart on the previous build'
+      backTimer = setTimeout(resetBack, 4000)
+      return
+    }
+    resetBack()
+    back.disabled = true
+    send('update:previous')
   }
   window.updateState = s => {
     updateText.textContent = 'Build ' + s.build + (s.note ? ' · ' + s.note : '')
     updateToggle.checked = s.on
     updateToggle.disabled = s.local
     updates.querySelector('[data-u=check]').hidden = !s.on || s.local
-    const back = updates.querySelector('[data-u=previous]')
     back.hidden = !s.previous
     back.disabled = false
     bar.firstChild.textContent = 'Update ready · ' + s.ready
     bar.hidden = !s.ready
   }
+
   settings.addEventListener('click', () => {
     settings.title = appearance.hidden ? 'Appearance settings' : 'Done'
     settings.setAttribute('aria-label', settings.title)
