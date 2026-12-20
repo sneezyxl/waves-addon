@@ -667,4 +667,3 @@ fn re_rendered_lines_keep_their_times() {
     assert_eq!(out[2]["startMs"], 3000);
     assert_eq!(carry(&lines(&["x", "y"]), &[Some(1), Some(2)], &lines(&["z"])), vec![None]);
 }
-
