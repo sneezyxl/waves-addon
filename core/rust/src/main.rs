@@ -451,14 +451,18 @@ fn main() {
                     }
                 }
                 s if s.starts_with("height:") => {
-                    // height:<css px>:<1 when the lyrics pane can take extra height>
+                    // Private page measurement: height:<css px>:<grow>[:art]
                     let mut parts = s[7..].split(':');
                     if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
                         let grow = parts.next() == Some("1");
                         let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
                         // Animate pane expansion only. Direct manipulation follows
                         // the pointer, and screen corrections take effect immediately.
-                        if app.layout.grow != grow && !app.reduce_motion && !app.dock.moving &&
+                        let artwork_only = parts.next() == Some("art");
+                        if app.layout.artwork_only != artwork_only {
+                            app.layout.artwork_only = artwork_only;
+                            app.layout.spring = None;
+                        } else if app.layout.grow != grow && !app.reduce_motion && !app.dock.moving &&
                             !app.layout.sizing && app.ready && app.connected {
                             app.layout.spring = Some((app.window.inner_size().height as i32, Instant::now()));
                         }

@@ -25,6 +25,20 @@
   const player = ['#settings', '#player > input', 'footer span:last-child', '#play', '#next']
   if (get('h1').textContent !== 'Tides' || get('#play').title !== 'Pause' || !await fits(player)) return fail('step1')
   const baseline = innerHeight
+  // Exercise the real native constraints and restore the saved card width at both zoom levels.
+  function artworkClicks(count) {
+    const art = get('header img:not([hidden])') || get('#placeholder')
+    for (let detail = 1; detail <= count; detail++) {
+      art.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, buttons:1}))
+      art.dispatchEvent(new MouseEvent('click', {bubbles:true, detail}))
+    }
+  }
+  artworkClicks(3)
+  for (let n = 0; n < 40 && Math.abs(innerWidth - 88) > 2; n++) await wait(50)
+  if (Math.abs(innerWidth - 88) > 2 || Math.abs(innerHeight - 88) > 2 ||
+      get('#play').offsetWidth || get('header').offsetWidth < 85) return fail('artwork')
+  artworkClicks(2)
+  if (!await fits(player)) return fail('restore-artwork')
   setControls({shuffle:true,repeat:1,volume:[64,false]})
   if (get('#shuffle').disabled || !get('#repeat').classList.contains('one')) return fail('step2')
   get('#expand').click()

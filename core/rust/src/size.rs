@@ -80,6 +80,7 @@ pub struct Layout {
     // Content height in CSS px and whether the lyrics pane can take extra height.
     natural: f64,
     pub grow: bool,
+    pub artwork_only: bool,
     pub spring: Option<(i32, Instant)>,
     zoom: f64,
     persist: bool,
@@ -96,13 +97,18 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, spring: None, zoom: 1., persist, sizing: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, asked: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
     // limits the physical window. A panel change is not a resize preference.
     fn target(&self, scale: f64, work: (u32, u32)) -> PhysicalSize<u32> {
         let factor = scale * self.zoom;
+        // A temporary square leaves the saved width and lyrics height untouched.
+        if self.artwork_only {
+            let side = ((self.natural * factor).ceil() as u32).min(work.0).min(work.1).max(1);
+            return PhysicalSize::new(side, side);
+        }
         PhysicalSize::new(
             ((self.chosen.width * factor).round() as u32).clamp(1, work.0.max(1)),
             ((self.height() * factor).ceil() as u32).clamp(1, work.1.max(1)),
@@ -162,9 +168,10 @@ impl Layout {
         if self.spring.is_none() {
             // Windows' own sizing loop can never drag Waves past the work area either.
             let bottom = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
+            let target = self.target(scale, (work.width() as u32, work.height() as u32));
             window.set_inner_size_constraints(WindowSizeConstraints::new(
-                px((MIN_WIDTH * tall).min(w)),
-                px((bottom * tall).ceil().clamp(1., h)),
+                px(if self.artwork_only { target.width as f64 } else { (MIN_WIDTH * tall).min(w) }),
+                px(if self.artwork_only { target.height as f64 } else { (bottom * tall).ceil().clamp(1., h) }),
                 px((MAX_WIDTH * tall).min(w)),
                 px(((self.natural + MAX_EXTRA) * tall).ceil().min(h)),
             ));
@@ -230,6 +237,17 @@ fn screen_limits_do_not_replace_preferences() {
     layout.fit(228, false, 1.);
     layout.fit(424, true, 1.);
     assert_eq!(layout.target(1.25, (2560,1440)).height, 455);
+}
+
+#[test]
+fn artwork_preserves_banner_size() {
+    let mut layout = Layout::new(Chosen { width: 840., extra: 100. }, false);
+    layout.artwork_only = true;
+    layout.fit(88, false, 1.);
+    assert_eq!(layout.target(1.25, (1920,1080)), PhysicalSize::new(110,110));
+    layout.artwork_only = false;
+    layout.fit(300, true, 1.);
+    assert_eq!(layout.target(1.25, (1920,1080)), PhysicalSize::new(1050,500));
 }
 
 #[test]
