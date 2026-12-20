@@ -54,7 +54,13 @@ const SWITCH: Duration = Duration::from_secs(3);
 pub enum SyncUpdate { Keep, Show(Vec<Value>), Fallback }
 
 impl Timing {
-    pub fn reset(&mut self) { *self = Timing::default(); }
+    // Forget what the page showed, but keep LRCLIB's lines: they are fetched once per
+    // song, and Spotify's lyrics page can blink out and back mid-song. update() drops
+    // them as soon as a different track shows up.
+    pub fn reset(&mut self) {
+        let reference = self.reference.take();
+        *self = Timing { reference, ..Timing::default() };
+    }
 
     // LRCLIB's timed lines for a track. When they match Spotify's lines, their times
     // replace the ones Waves sees, so lines start and end on time instead of after
@@ -652,6 +658,24 @@ fn word_timing_follows_matched_lines() {
     assert_eq!(out[0]["endMs"], 1800);
     assert_eq!(out[0]["partsEstimated"], false);
     assert!(out[1].get("parts").is_none());
+}
+
+#[test]
+fn lrclib_times_survive_the_page_blinking_out() {
+    let mut t = Timing::default();
+    let page = Page { lines: vec!["one two".into(), "three four".into(), "five six".into(), "seven".into()], current: Some(0) };
+    t.update("t1", page.clone(), 1000, 9000, Instant::now());
+    let rows: Vec<Value> = [(1000, "one two"), (2000, "three four"), (3000, "five six"), (4000, "seven")]
+        .iter().map(|(ms, s)| json!({"startMs": ms, "text": s})).collect();
+    t.set_reference("t1", &rows, 9000).unwrap();
+    // Spotify's lyrics page is unreadable for a moment, then comes back mid-song.
+    t.reset();
+    let out = t.update("t1", Page { current: Some(1), ..page.clone() }, 2050, 9000, Instant::now()).unwrap();
+    assert_eq!(out[3]["startMs"], 4000);
+    // A different song never inherits them.
+    t.reset();
+    let out = t.update("t2", Page { current: Some(1), ..page }, 2050, 9000, Instant::now()).unwrap();
+    assert_eq!(out[3]["startMs"], 9000);
 }
 
 #[test]
