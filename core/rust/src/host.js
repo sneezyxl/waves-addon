@@ -645,9 +645,12 @@
   syncBackdrop()
   // Core says where Waves is docked ('corner', 'edge' or 'float') and the corner radii that
   // hug it, clockwise from top-left. The outline animates to them; see host.css.
-  window.setDock = (kind, radii, sides = '') => {
+  // grow: compass letters for where Waves has room to grow ('nw' = up and left). The player UI
+  // can open panels that way with html[data-grow]; core keeps the opposite edges in place.
+  window.setDock = (kind, radii, sides = '', grow = '') => {
     const root = document.documentElement
     root.dataset.dock = kind
+    if (root.dataset.grow !== grow) root.dataset.grow = grow
     flush = sides
     // The settle pulse grows out of the corner or edge Waves is docked to.
     const x = sides.includes('w') ? 'left' : sides.includes('e') ? 'right' : 'center'

@@ -139,6 +139,26 @@ pub fn reach(window: &Window) -> i32 {
     hwnd(window).map_or(48, |h| 48 * unsafe { GetDpiForWindow(h) }.max(96) as i32 / 96)
 }
 
+// Recent window positions during this drag (x, y, time), for the release speed of a throw.
+static TRAIL: std::sync::Mutex<Vec<(i32, i32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+fn trail_push(x: i32, y: i32) {
+    if let Ok(mut t) = TRAIL.lock() {
+        let now = std::time::Instant::now();
+        t.retain(|s| now.duration_since(s.2).as_secs_f64() <= 0.2);
+        t.push((x, y, now));
+    }
+}
+
+/// How fast Waves was moving when the person let go, in physical px/s.
+pub fn release_velocity() -> (f64, f64) {
+    let Ok(t) = TRAIL.lock() else { return (0., 0.) };
+    let Some(first) = t.first().map(|s| s.2) else { return (0., 0.) };
+    let at = |i: std::time::Instant| i.duration_since(first).as_secs_f64();
+    let samples: Vec<_> = t.iter().map(|&(x, y, i)| (x, y, at(i))).collect();
+    crate::motion::velocity(&samples, at(std::time::Instant::now()))
+}
+
 // Last preview sent during this drag, so each mouse move doesn't send one.
 static PREVIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
 
@@ -151,6 +171,7 @@ unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: 
         // The window follows the mouse freely. Hold Alt to keep it from docking.
         WM_MOVING => {
             let r = &*(l as *const RECT);
+            trail_push(r.left, r.top);
             let bits = match monitor_info(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)) {
                 Some((work, _)) if GetKeyState(VK_MENU as i32) >= 0 => {
                     let reach = 48 * GetDpiForWindow(h).max(96) as i32 / 96;
@@ -164,6 +185,7 @@ unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: 
             DefSubclassProc(h, msg, w, l)
         }
         WM_ENTERSIZEMOVE => {
+            if let Ok(mut t) = TRAIL.lock() { t.clear(); }
             PREVIEW.store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
             let _ = proxy.send_event(Action::Dock(Placement::Moving));
             DefSubclassProc(h, msg, w, l)
@@ -432,6 +454,11 @@ pub fn has_webview(window: &Window) -> bool {
 }
 
 // True while the primary mouse button is held, as during the native edge-sizing loop.
+/// Alt is held: the person asked not to dock.
+pub fn alt_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000 != 0 }
+}
+
 pub fn left_button_down() -> bool {
     let button = unsafe {
         if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON }

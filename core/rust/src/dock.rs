@@ -35,8 +35,28 @@ pub enum Axis {
     Center,
     /// Flush against the right or bottom edge.
     End,
-    /// Floating: 0 is the start of the free room, 1 its end.
+    /// Floating, from an older dock.json or spots.json: 0 is the start of the free room, 1 its
+    /// end. Growing moves both edges in proportion. New anchors use `Gap` instead.
     Free(f64),
+    /// Floating: the edge nearer the screen edge (`end` for right or bottom) stays this far from
+    /// it, as a share of the work area's length. Waves grows away from that edge, toward the
+    /// open space, and comes back to the same spot when it shrinks.
+    Gap { end: bool, frac: f64 },
+}
+
+impl Axis {
+    /// Which way a change of size moves Waves along this direction: -1 toward the start
+    /// (up or left), 1 toward the end, 0 both ways.
+    pub fn grows(&self) -> i8 {
+        match *self {
+            Axis::Start | Axis::Gap { end: false, .. } => 1,
+            Axis::End | Axis::Gap { end: true, .. } => -1,
+            Axis::Center => 0,
+            Axis::Free(f) if f > 0.6 => -1,
+            Axis::Free(f) if f < 0.4 => 1,
+            Axis::Free(_) => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +79,12 @@ fn axis(lo: i32, hi: i32, area_lo: i32, area_hi: i32, other_flush: bool) -> Axis
     } else if room <= 0 {
         Axis::Start
     } else {
-        Axis::Free(((lo - area_lo) as f64 / room as f64).clamp(0., 1.))
+        // Pin the edge with less room beyond it, so growing heads into the open space.
+        let len = (area_hi - area_lo).max(1) as f64;
+        let (before, after) = (lo - area_lo, area_hi - hi);
+        let end = after < before;
+        let gap = if end { after } else { before };
+        Axis::Gap { end, frac: (gap.max(0) as f64 / len).clamp(0., 1.) }
     }
 }
 
@@ -74,6 +99,11 @@ fn place(axis: Axis, size: i32, area_lo: i32, area_hi: i32) -> i32 {
             Axis::End => room,
             Axis::Center => room / 2,
             Axis::Free(f) => (f.clamp(0., 1.) * room as f64).round() as i32,
+            Axis::Gap { end, frac } => {
+                let gap = (frac.clamp(0., 1.) * (area_hi - area_lo) as f64).round() as i32;
+                // When the window outgrows its side, it gives up the gap and stays on screen.
+                (if end { room - gap } else { gap }).clamp(0, room)
+            }
         }
 }
 
@@ -205,26 +235,6 @@ pub fn radii(sides: Sides, glass: bool) -> [f64; 4] {
     [r(top, left), r(top, right), r(bottom, right), r(bottom, left)]
 }
 
-/// How long Waves takes to slide into its slot after it is let go.
-pub const GLIDE: Duration = Duration::from_millis(150);
-
-/// Critically damped spring step, normalized to land exactly at the deadline.
-pub fn glide(from: (i32, i32), to: (i32, i32), t: f64) -> (i32, i32) {
-    let t = t.clamp(0., 1.);
-    let spring = |x: f64| 1. - (1. + x) * (-x).exp();
-    let e = spring(t * 7.) / spring(7.);
-    let mix = |a: i32, b: i32| a + ((b - a) as f64 * e).round() as i32;
-    (mix(from.0, to.0), mix(from.1, to.1))
-}
-
-/// The same glide for a whole rectangle, so Waves can change size on the way to its slot
-/// (for example onto a smaller or differently scaled monitor) instead of jumping at the end.
-pub fn glide_rect(from: Rect, to: Rect, t: f64) -> Rect {
-    let (left, top) = glide((from.left, from.top), (to.left, to.top), t);
-    let (right, bottom) = glide((from.right, from.bottom), (to.right, to.bottom), t);
-    Rect { left, top, right, bottom }
-}
-
 // The page animates its outline for 180 ms. See host.css.
 const MORPH: Duration = Duration::from_millis(220);
 
@@ -257,6 +267,8 @@ impl Dock {
 
     /// Record where the person left Waves. Returns true when the outline changes.
     pub fn settle(&mut self, anchor: Anchor) -> bool {
+        // A floating move can flip the growth direction without changing the outline.
+        let grew = self.anchor.map(|a| (a.h.grows(), a.v.grows())) != Some((anchor.h.grows(), anchor.v.grows()));
         if self.anchor != Some(anchor) {
             self.anchor = Some(anchor);
             if self.persist {
@@ -268,7 +280,7 @@ impl Dock {
                 }
             }
         }
-        self.restyle()
+        self.restyle() | grew
     }
 
     /// Show the outline Waves would have if dropped now. None goes back to the saved one.
@@ -317,7 +329,26 @@ impl Dock {
         // Compass letters of the edges against the screen, which can't be grabbed to resize.
         let flush: String = [(sides.top, 'n'), (sides.bottom, 's'), (sides.left, 'w'), (sides.right, 'e')]
             .into_iter().filter(|s| s.0).map(|s| s.1).collect();
-        format!("window.setDock?.('{kind}',[{tl},{tr},{br},{bl}],'{flush}')")
+        format!("window.setDock?.('{kind}',[{tl},{tr},{br},{bl}],'{flush}','{}')", self.grows())
+    }
+
+    /// Compass letters for the way Waves grows when a panel opens: 'n' grows upward, 's'
+    /// downward, 'w' leftward, 'e' rightward. None for a direction means it grows both ways.
+    /// The page sets html[data-grow] from this, so the player UI can open panels that way.
+    pub fn grows(&self) -> String {
+        // While dragging, the previewed dock decides; flush sides grow away from the screen.
+        let flush = |start: bool, end: bool| if start { 1 } else if end { -1 } else { 0 };
+        let (h, v) = if let Some(s) = self.preview {
+            (flush(s.left, s.right), flush(s.top, s.bottom))
+        } else if let Some(a) = self.anchor {
+            (a.h.grows(), a.v.grows())
+        } else {
+            (0, 0)
+        };
+        let mut out = String::new();
+        if v < 0 { out.push('n') } else if v > 0 { out.push('s') }
+        if h < 0 { out.push('w') } else if h > 0 { out.push('e') }
+        out
     }
 }
 
@@ -326,16 +357,28 @@ fn path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Waves").join("dock.json"))
 }
 
-fn axis_json(a: Axis) -> serde_json::Value {
+fn round4(f: f64) -> f64 {
+    (f * 10000.).round() / 10000.
+}
+
+/// How an axis is written to dock.json and spots.json. A plain number is the older `Free`
+/// form; `{"from":"end","gap":0.04}` is a pinned gap.
+pub fn axis_json(a: Axis) -> serde_json::Value {
     match a {
         Axis::Start => "start".into(),
         Axis::Center => "center".into(),
         Axis::End => "end".into(),
-        Axis::Free(f) => ((f * 10000.).round() / 10000.).into(),
+        Axis::Free(f) => round4(f).into(),
+        Axis::Gap { end, frac } => serde_json::json!({ "from": if end { "end" } else { "start" }, "gap": round4(frac) }),
     }
 }
 
-fn axis_parse(v: &serde_json::Value) -> Option<Axis> {
+pub fn axis_parse(v: &serde_json::Value) -> Option<Axis> {
+    if v.is_object() {
+        let end = match v["from"].as_str()? { "end" => true, "start" => false, _ => return None };
+        let frac = v["gap"].as_f64().filter(|f| f.is_finite())?.clamp(0., 1.);
+        return Some(Axis::Gap { end, frac });
+    }
     Some(match v.as_str() {
         Some("start") => Axis::Start,
         Some("center") => Axis::Center,
@@ -433,20 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn rect_glide_shrinks_on_the_way() {
-        let from = Rect { left: 2000, top: 600, right: 3440, bottom: 696 };
-        let to = Rect { left: 0, top: 0, right: 1280, bottom: 64 };
-        assert_eq!(glide_rect(from, to, 0.), from);
-        assert_eq!(glide_rect(from, to, 1.), to);
-        let mut width = from.width();
-        for step in 0..=20 {
-            let r = glide_rect(from, to, step as f64 / 20.);
-            assert!(r.width() <= width && r.width() >= to.width());
-            width = r.width();
-        }
-    }
-
-    #[test]
     fn outline_hugs_the_dock() {
         let a = |h, v| Sides::of(&Anchor { monitor: (0, 0), h, v });
         assert_eq!(radii(a(Axis::End, Axis::End), false), [28., 0., 0., 0.]);
@@ -466,7 +495,7 @@ mod tests {
         d.morph_at = Some(Instant::now());
         assert!(d.morph_due());
         assert_eq!(d.region, [0., 0., 28., 0.]);
-        assert!(d.script().contains("'corner',[0,0,28,0],'nw'"));
+        assert!(d.script().contains("'corner',[0,0,28,0],'nw','se'"));
     }
 
     #[test]
@@ -480,14 +509,43 @@ mod tests {
         assert!(d.script().contains("'corner',[0,0,28,0]"));
         assert!(d.set_preview(None));
         assert!(d.script().contains("'float',[8,8,8,8]"));
-        assert_eq!(glide((30, 20), (0, 0), 0.), (30, 20));
-        let mut previous = 0;
-        for step in 0..=100 {
-            let (x, y) = glide((0, 0), (1000, -1000), step as f64 / 100.);
-            assert!(x >= previous && x <= 1000 && y == -x);
-            previous = x;
-        }
-        assert_eq!(glide((30, 20), (0, 0), 1.), (0, 0));
+    }
+
+    #[test]
+    fn floating_grows_toward_open_space_and_comes_back() {
+        // Floating 40px above the taskbar and 60px from the right edge.
+        let a = Anchor::of(Rect { left: 1470, top: 764, right: 1860, bottom: 992 }, WORK, (0, 0));
+        assert!(matches!((a.h, a.v), (Axis::Gap { end: true, .. }, Axis::Gap { end: true, .. })));
+        assert_eq!(Sides::of(&a).kind(), "float");
+        // Lyrics open: taller and wider, but the bottom and right gaps stay put.
+        assert_eq!(a.place(390, 228, WORK), (1470, 764));
+        assert_eq!(a.place(620, 700, WORK), (1240, 292));
+        // Taller than the room above it: it gives up the gap rather than leave the screen.
+        assert_eq!(a.place(390, 1010, WORK), (1470, 0));
+        // Closed again: exactly where it started.
+        assert_eq!(a.place(390, 228, WORK), (1470, 764));
+        // Near the top-left instead: grows down and right.
+        let b = Anchor::of(Rect { left: 30, top: 50, right: 420, bottom: 278 }, WORK, (0, 0));
+        assert_eq!(b.place(620, 700, WORK), (30, 50));
+        let mut d = Dock::load(false);
+        d.anchor = Some(a);
+        assert_eq!(d.grows(), "nw");
+        d.anchor = Some(b);
+        assert_eq!(d.grows(), "se");
+        d.anchor = Some(Anchor { monitor: (0, 0), h: Axis::Center, v: Axis::Start });
+        assert_eq!(d.grows(), "s");
+        d.preview = Some(Sides { right: true, bottom: true, ..Sides::default() });
+        assert_eq!(d.grows(), "nw");
+    }
+
+    #[test]
+    fn old_proportional_anchors_still_load() {
+        let old = parse(r#"{"monitor":[0,0],"h":0.5,"v":0.9}"#).unwrap();
+        assert_eq!((old.h, old.v), (Axis::Free(0.5), Axis::Free(0.9)));
+        assert_eq!(old.v.grows(), -1);
+        let gap = Anchor { monitor: (0, 0), h: Axis::Gap { end: false, frac: 0.0156 }, v: Axis::Gap { end: true, frac: 0.0388 } };
+        assert_eq!(parse(&to_json(&gap)), Some(gap));
+        assert_eq!(parse(r#"{"monitor":[0,0],"h":{"from":"middle","gap":0.1},"v":"end"}"#), None);
     }
 
     #[test]
