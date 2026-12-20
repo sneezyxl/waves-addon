@@ -418,9 +418,9 @@
     if (!appearance.hidden) settings.click()
     benchObserver.observe(lyrics, {subtree: true, attributes: true, attributeFilter: ['style']})
     send('bench:on')
-    benchLabel('Recording · tap any key as each word starts (works in any app) · press here to stop')
+    benchLabel('Recording song audio · press here to stop and save')
     benchButton.setAttribute('aria-pressed', 'true')
-    notify('Recording: tap any key (or click the lyrics) as each word starts')
+    notify('Recording the song for the timing check · taps optional')
   }
   function stopBench(reason = 'manual', position = songNow()) {
     if (!bench) return
@@ -457,7 +457,7 @@
     benchButton.title = path || status
     notify(status + ' · ' + reason)
   }
-  window.benchFrames = ({frames, ago, taps = []}) => {
+  window.benchFrames = ({frames, ago, taps = [], first = 0}) => {
     if (!bench) return
     if (ago < 0) return stopBench('capture-error')
     bench.batches++
@@ -465,6 +465,9 @@
     // Key taps are read by core in any app, so they count even when Waves isn't focused.
     for (const tapAgo of taps) mark(songNow() - Math.max(0, tapAgo))
     const end = songNow() - Math.max(0, ago)
+    // Ties the saved WAV to song time: frame `first` (10 ms each, 160 samples at 16 kHz)
+    // is the first frame of this batch.
+    if (frames.length) (bench.audioSync ??= []).push([first, Math.round(end - (frames.length - 1) * 10)])
     frames.forEach((frame, i) => bench.frames.push([Math.round(end - (frames.length - 1 - i) * 10), ...frame]))
   }
   // When each word span's fill starts (above 0) and completes (100%).
@@ -492,6 +495,7 @@
     if (!bench) return
     const row = lyrics.querySelector('p[aria-current]')
     bench.taps.push([Math.round(songMs), row ? [...lyrics.children].indexOf(row) : -1])
+    benchLabel(`Recording · ${bench.taps.length} taps · press here to stop and save`)
     lyrics.classList.remove('tapped')
     void lyrics.offsetWidth
     lyrics.classList.add('tapped')
