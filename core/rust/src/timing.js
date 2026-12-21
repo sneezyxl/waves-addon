@@ -16,8 +16,25 @@ const WavesTiming = (() => {
     return 'v2-' + (a >>> 0).toString(16).padStart(8,'0') + (b >>> 0).toString(16).padStart(8,'0')
   }
   function valid(cues, n, span) {
-    return Array.isArray(cues) && cues.length === n + 1 &&
-      cues.every((v,i) => Number.isSafeInteger(v) && v >= 0 && v <= span && (!i || v > cues[i-1]))
+    if (!Array.isArray(cues) || cues.length !== n+1 || !Number.isFinite(span)) return false
+    for (let i=0; i<=n; i++) {
+      const v = cues[i]
+      if (!Number.isSafeInteger(v) || v < 0 || v > span || (i && v <= cues[i-1])) return false
+    }
+    return true
+  }
+  // Only for generated boundaries. Reserve a millisecond for every remaining
+  // word, including when rounding pushes two boundaries against the end.
+  function fit(cues, n, span) {
+    if (valid(cues,n,span)) return cues
+    if (!Array.isArray(cues) || cues.length !== n+1 || !Number.isSafeInteger(span) || span < n) return null
+    const stop = clamp(cues[n],n,span)
+    const result = []
+    for (let i=0; i<=n; i++) {
+      if (!Number.isSafeInteger(cues[i])) return null
+      result.push(clamp(cues[i],i ? result[i-1]+1 : 0,stop-(n-i)))
+    }
+    return result
   }
   function plan(lines, i, duration, cached) {
     const line = lines[i], words = tokens(line), n = words.length
@@ -26,12 +43,14 @@ const WavesTiming = (() => {
     if (!n || span < n) return null
     const parts = line.parts
     const end = line.endMs > line.startMs ? Math.min(next,line.endMs) : next
-    if (!line.partsEstimated && parts?.length === n &&
-        parts.every((p,j) => p.text.trim().toLowerCase() === words[j].toLowerCase())) {
+    const limit = end - line.startMs
+    if (!Number.isSafeInteger(limit) || limit < n) return null
+    if (!line.partsEstimated && Array.isArray(parts) && parts.length === n &&
+        parts.every((p,j) => typeof p?.text === 'string' && Number.isSafeInteger(p.startMs) && p.text.trim().toLowerCase() === words[j].toLowerCase())) {
       const cues = [...parts.map(p => p.startMs - line.startMs), end - line.startMs]
       if (valid(cues,n,span)) return {source:'provided', cues}
     }
-    if (valid(cached,n,span)) return {source:'cached', cues:cached}
+    if (valid(cached,n,limit)) return {source:'cached', cues:cached}
     const open = i+1 < lines.length && next === duration && end === duration
     const rates = []
     for (let j = Math.max(0,i-5); j < i; j++) {
@@ -56,8 +75,9 @@ const WavesTiming = (() => {
     // Synced lines are stamped a little before the voice comes in: the first word
     // starts about 60 ms after the line does.
     const lead = Math.min(60, Math.round((end-line.startMs)*0.05))
-    const cues = [0,...weights.map(w => Math.round(budget*(elapsed+=w)/total))].map(t => t+lead)
-    return valid(cues,n,span) ? {source:open ? 'pace' : 'estimated', cues} : null
+    const raw = [0,...weights.map(w => Math.round(budget*(elapsed+=w)/total))].map(t => t+lead)
+    const cues = fit(raw,n,limit)
+    return cues ? {source:open ? 'pace' : 'estimated', cues} : null
   }
 
   // Restrict onset adjustments to a small, non-overlapping window around
@@ -83,10 +103,10 @@ const WavesTiming = (() => {
   }
   function learn(data) {
     const {lines, frames, track:{durationMs:d}} = data
-    if (!lines.length || d <= 0 || data.startedAtMs > 1000 || data.stoppedAtMs < d-1000 ||
+    if (!lines.length || !Number.isSafeInteger(d) || d <= 0 || data.startedAtMs > 1000 || data.stoppedAtMs < d-1000 ||
         !frames.length || frames[0][0] > 1000 || frames.at(-1)[0] < d-1000 ||
         frames.length < d*0.09 || frames.every(f => f[1] < -65) ||
-        frames.some(([t],i) => i && (t <= frames[i-1][0] || t-frames[i-1][0] > 350)) ||
+        frames.some(([t],i) => !Number.isSafeInteger(t) || (i && (t <= frames[i-1][0] || t-frames[i-1][0] > 350))) ||
         lines.some((l,i) => !Number.isSafeInteger(l.startMs) || l.startMs < 0 ||
           l.startMs >= d || (i && l.startMs <= lines[i-1].startMs))) return null
     let k=0
@@ -101,10 +121,11 @@ const WavesTiming = (() => {
     return {key:key(data.track,lines), starts:lines.map(l => l.startMs), rows}
   }
   function usable(entry,lines,d) {
-    return entry?.starts?.length === lines.length && entry.rows?.length === lines.length &&
+    return Array.isArray(entry?.starts) && Array.isArray(entry.rows) &&
+      entry.starts.length === lines.length && entry.rows.length === lines.length &&
       entry.starts.every((v,i) => Number.isSafeInteger(v) && v >= 0 && v < d &&
         (!i || v > entry.starts[i-1]) && (lines[i].startMs === d || Math.abs(lines[i].startMs-v) <= 600))
   }
-  return {plan,learn,key,usable,valid}
+  return {plan,learn,key,usable,valid,fit}
 })()
 if (typeof module !== 'undefined') module.exports = WavesTiming

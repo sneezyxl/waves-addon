@@ -27,6 +27,19 @@ const supplied = {...lines[0],parts:[{text:'one',startMs:40},{text:'two',startMs
 assert.deepEqual(T.plan([supplied,lines[1]],0,2000,entry.rows[0]).cues,[40,610,1000])
 assert.equal(T.plan([{...supplied,partsEstimated:true},lines[1]],0,2000).source,'estimated')
 assert.equal(T.plan([{...supplied,text:'other text'},lines[1]],0,2000).source,'estimated')
+for (let n=1; n<=32; n++) {
+  const text = [...Array(n-1).fill('a'),'extraordinary'].join(' ')
+  for (let span=n; span<=n+100; span++) {
+    const p = T.plan([{startMs:0,text}],0,span)
+    assert(T.valid(p.cues,n,span))
+  }
+}
+assert.equal(T.plan([{...lines[0],endMs:1}],0,2000),null)
+assert.equal(T.plan([{...lines[0],endMs:500}],0,2000,entry.rows[0]).source,'estimated')
+assert.equal(T.plan([{...supplied,parts:[null,null]}],0,2000).source,'estimated')
+assert(!T.valid([0,,100],2,100))
+assert(!T.usable({starts:'00',rows:[]},lines,2000))
+assert.equal(T.learn({...data,frames:frames.map(([t,...f])=>[t+0.5,...f])}),null)
 // Exercise the host adapter with both player cue formats.
 const host = require('node:fs').readFileSync(__dirname+'/host.js','utf8')
 const adapter = host.slice(host.indexOf('  let displayed ='),host.indexOf('  function showLines('))
@@ -42,6 +55,37 @@ for (const original of [[0,600,1200],{starts:[0,600],ends:[550,1200]}]) {
   const second = estimate(['one','two'],1000)
   assert.equal((second.starts || second)[1],entry.rows[0][1])
   assert.equal(context.bench.schedules[1].source,'cached')
+  context.songNow = () => 200
+  context.entry = {rows:[[1,2,500]]}
+  require('node:vm').runInNewContext('replay = entry',context)
+  const late = estimate(['one','two'],1000)
+  assert.deepEqual(Array.from(late.starts || late),late.starts ? [201,202] : [201,202,500])
+  if (late.ends) assert.deepEqual(Array.from(late.ends),[202,500])
+  context.lines = [supplied,lines[1]]
+  require('node:vm').runInNewContext('displayed = lines',context)
+  const real = estimate(['one','two'],1000)
+  assert.deepEqual(Array.from(real.starts || real),real.starts ? [40,610] : [40,610,1000])
+  if (late.starts) {
+    context.lines = [{...lines[0],endMs:2}]
+    context.songNow = () => 0
+    require('node:vm').runInNewContext('displayed = lines; replay = null',context)
+    const tight = estimate(['one','two'],2)
+    assert.deepEqual(Array.from(tight.starts),[0,1])
+    assert.deepEqual(Array.from(tight.ends),[1,2])
+  }
+}
+{
+  let reads = 0
+  const pending = []
+  const ctx = {measure:()=>reads++,requestAnimationFrame:fn=>pending.push(fn)}
+  const queue = host.slice(host.indexOf('  let pendingMeasure'),host.indexOf('  const observer = new ResizeObserver'))
+  require('node:vm').runInNewContext(queue,ctx)
+  for (let i=0; i<30; i++) ctx.queueMeasure()
+  assert.equal(pending.length,1)
+  pending.shift()()
+  ctx.queueMeasure()
+  pending.shift()()
+  assert.equal(reads,2)
 }
 console.log('Timing regression checks passed')
 if (process.argv[2]) {
