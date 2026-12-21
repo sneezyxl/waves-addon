@@ -411,3 +411,5 @@ main[data-clear] :is(svg, input[type=range], #play, #moveGrip, .sizeGrip) {
 }
 main[data-clear] #play svg { filter:none }
 main[data-clear] #appearance input:disabled { opacity:.55; cursor:default }
+/* The next line brightens as the lyrics glide to it instead of switching in one frame. */
+html:not([data-still]) #lyrics > p { transition:opacity .45s ease }
