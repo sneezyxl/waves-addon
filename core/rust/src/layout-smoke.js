@@ -80,6 +80,69 @@
   if (!await fits(['#lyrics','#play'])) return fail('search-return')
   const original = get('#themes [aria-pressed=true]')
   get('#settings').click()
+  function checkMenu() {
+    const get = selector => document.querySelector(selector)
+    const panel = get('main')
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext('2d', {willReadFrequently:true})
+    // Resolve color-mix and alpha through the browser's sRGB compositor.
+    function luminance() {
+      const [r,g,b] = Array.from(ctx.getImageData(0,0,1,1).data, v =>
+        v <= 10 ? v / 3294.6 : ((v / 255 + .055) / 1.055) ** 2.4)
+      return .2126*r + .7152*g + .0722*b
+    }
+    function paint(color, alpha = 1) {
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = color
+      ctx.fillRect(0,0,1,1)
+    }
+    const saved = [get('#opacity').value, get('#density').value, get('#contrast').checked]
+    const original = get('#themes [aria-pressed=true]')
+    function set(opacity,density,auto) {
+      get('#opacity').value = opacity
+      get('#density').value = density
+      get('#contrast').checked = auto
+      get('#opacity').dispatchEvent(new Event('input'))
+    }
+    let minimum = 21
+    try {
+      for (const mode of get('#themes').children) {
+        if (mode.hidden) continue
+        mode.click()
+        const layered = !get('#surface').hidden
+        const cases = layered ? [[0,0,true],[0,100,false],[50,50,true],[100,0,false],[100,100,true]] : [saved]
+        for (const values of cases) {
+          set(...values)
+          const layer = getComputedStyle(panel,'::after')
+          if (layered && (layer.content === 'none' || layer.pointerEvents !== 'none')) throw Error('menu-layer')
+          const paper = layered ? layer.backgroundColor : getComputedStyle(panel).backgroundColor
+          const labels = document.querySelectorAll('header, #settings, #appearance :is(button,label,output,.build span)')
+          for (const el of labels) {
+            if (!el.getClientRects().length || el.disabled) continue
+            const style = getComputedStyle(el)
+            // Black and white bound any image behind this independent reading layer.
+            for (const desktop of ['black','white']) {
+              paint(desktop)
+              paint(paper)
+              paint(style.backgroundColor)
+              const a = luminance() + .05
+              paint(style.color, Number(style.opacity))
+              const b = luminance() + .05
+              const ratio = Math.max(a/b,b/a)
+              minimum = Math.min(minimum, ratio)
+              if (ratio < 4.5) throw Error('contrast-' + mode.value + '-' + (el.id || el.tagName) + '-' + ratio.toFixed(2))
+            }
+          }
+        }
+      }
+    } finally {
+      set(...saved)
+      original.click()
+    }
+    return minimum
+  }
+  checkMenu()
   get('#themes [value=glass]').click()
   if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return fail('step6')
   get('#themes [value=game]').click()
@@ -87,6 +150,7 @@
   original.click()
   get('#settings').click()
   if (!await fits(['#lyrics','#play'])) return fail('settings-return')
+  if (getComputedStyle(get('main'),'::after').content !== 'none') return fail('menu-layer-leak')
   get('#expand').click()
   await wait(300)
   if (!get('#lyrics').hidden) return fail('explicit-close')
