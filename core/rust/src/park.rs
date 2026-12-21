@@ -131,10 +131,11 @@ pub fn watch() {
         // the person opening Spotify, until something else is in front again.
         let mut stolen = false;
         let mut handed = Instant::now();
+        let mut tries = 0;
         loop {
             std::thread::sleep(Duration::from_millis(100));
             let p = *PARKED.lock().unwrap();
-            let Some(p) = p else { front_since = None; stolen = false; continue };
+            let Some(p) = p else { front_since = None; stolen = false; tries = 0; continue };
             let hwnd = p.hwnd as HWND;
             unsafe {
                 if IsWindow(hwnd) == 0 { PARKED.lock().unwrap().take(); forget(); continue; }
@@ -146,7 +147,7 @@ pub fn watch() {
                 }
                 let mut pid = 0;
                 GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
-                if pid != p.pid { front_since = None; stolen = false; continue; }
+                if pid != p.pid { front_since = None; stolen = false; tries = 0; continue; }
                 if front_since.is_none() {
                     front_since = Some(Instant::now());
                     stolen = quiet_for() < 1500;
@@ -154,9 +155,20 @@ pub fn watch() {
                 if stolen {
                     // The search's own hand-back missed a late grab: give focus back here.
                     let before = BEFORE.load(Ordering::Relaxed) as HWND;
-                    if quiet_for() > 400 && !before.is_null() && handed.elapsed() >= Duration::from_millis(500) {
+                    if quiet_for() > 400 && handed.elapsed() >= Duration::from_millis(500) {
                         handed = Instant::now();
-                        SetForegroundWindow(before);
+                        tries += 1;
+                        let back = !before.is_null() && IsWindow(before) != 0 && tries <= 4
+                            && SetForegroundWindow(before) != 0;
+                        // Never leave an invisible Spotify holding the keyboard: if focus
+                        // can't go back, show Spotify where it was.
+                        if !back && tries > 4 {
+                            if let Some(p) = PARKED.lock().unwrap().take() { unpark(&p, false); }
+                            forget();
+                            front_since = None;
+                            stolen = false;
+                            tries = 0;
+                        }
                     }
                     continue;
                 }
