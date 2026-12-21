@@ -363,11 +363,23 @@ fn find(spotify: &Spotify, term: &str, proxy: &Proxy) -> Result<Vec<Item>, &'sta
         let page = spotify.wait_for_any(&guard, UIA_NamePropertyId, &[&title, &plus], Some(UIA_GroupControlTypeId), Duration::from_secs(4))
             .ok_or("Spotify did not return results in time.")?;
         // Rows render a moment after the title changes, and elements can vanish mid-read.
-        let end = Instant::now() + Duration::from_millis(1500);
+        // Right after the title changes the page can still hold the previous search's rows,
+        // so wait for rows that differ from the last results and read the same twice.
+        static PREVIOUS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let ids = |items: &[Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let previous = PREVIOUS.lock().unwrap().clone();
+        let end = Instant::now() + Duration::from_millis(2500);
+        let mut last: Option<Vec<String>> = None;
         loop {
             guard.restore();
             let items = spotify.snapshot(&page).map(|s| parse(&s)).unwrap_or_default();
-            if !items.is_empty() || Instant::now() >= end { return Ok(items); }
+            let now = ids(&items);
+            let fresh = !items.is_empty() && now != previous && last.as_ref() == Some(&now);
+            if fresh || Instant::now() >= end {
+                *PREVIOUS.lock().unwrap() = now;
+                return Ok(items);
+            }
+            last = Some(now);
             std::thread::sleep(Duration::from_millis(100));
         }
     })();
