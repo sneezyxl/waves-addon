@@ -312,8 +312,8 @@ impl Dock {
     }
 
     /// True when the delayed region change is due and has been applied to `region`.
-    pub fn morph_due(&mut self) -> bool {
-        if self.morph_at.is_some_and(|at| Instant::now() >= at) {
+    pub fn morph_due(&mut self, reduced: bool) -> bool {
+        if self.morph_at.is_some_and(|at| reduced || Instant::now() >= at) {
             self.morph_at = None;
             self.region = self.target;
             return true;
@@ -492,8 +492,13 @@ mod tests {
         assert!(d.settle(Anchor { monitor: (0, 0), h: Axis::Start, v: Axis::Start }));
         assert_eq!(d.region, [0., 0., 8., 0.]);
         assert!(d.morph_at.is_some());
+        d.morph_at = Some(Instant::now() + Duration::from_secs(60));
+        assert!(!d.morph_due(false));
+        assert!(d.morph_due(true));
+        assert!(d.morph_at.is_none());
+        assert_eq!(d.region, [0., 0., 28., 0.]);
         d.morph_at = Some(Instant::now());
-        assert!(d.morph_due());
+        assert!(d.morph_due(false));
         assert_eq!(d.region, [0., 0., 28., 0.]);
         assert!(d.script().contains("'corner',[0,0,28,0],'nw','se'"));
     }

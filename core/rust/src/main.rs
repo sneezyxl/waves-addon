@@ -142,6 +142,8 @@ impl Host {
 
     fn sleep(&mut self, manual: bool) {
         self.layout.spring = None;
+        self.layout.sizing = false;
+        self.layout.save_now();
         self.dial.release();
         self.want_spotify(false);
         self.window.set_visible(false);
@@ -177,6 +179,14 @@ impl Host {
     }
 
     // Read where the person left Waves, save it and reshape the outline to match.
+    // Windows can deliver the last resize after the mouse button is up.
+    // Sample the native client size once before fitting back to the anchor.
+    fn finish_resize(&mut self) -> bool {
+        if !std::mem::take(&mut self.layout.sizing) { return false; }
+        self.layout.dragged(self.window.inner_size(), self.window.scale_factor());
+        true
+    }
+
     fn settle(&mut self) {
         let (Some((work, monitor)), Some(now)) = (native::work_area(&self.window), native::window_rect(&self.window)) else { return };
         if self.dock.settle(dock::Anchor::of(now, work, monitor)) {
@@ -225,7 +235,7 @@ impl Host {
     fn front(&mut self, app: Option<String>) {
         self.front = app;
         let Some(spot) = self.front.as_deref().and_then(|a| self.spots.get(&spots::key(a))).copied() else { return };
-        if !spot.confident() || self.dock.moving || !self.ready || self.hidden { return; }
+        if !spot.confident() || self.dock.moving || self.layout.sizing || !self.ready || self.hidden { return; }
         // Apply the app's preferred size, even if the last monitor clipped it.
         self.layout.chosen.width = spot.look.width.clamp(size::MIN_WIDTH, size::MAX_WIDTH);
         self.layout.chosen.extra = spot.look.extra;
@@ -404,7 +414,7 @@ fn main() {
         return;
     }
     // The smoke test always starts from the default size and never writes preferences.
-    let chosen = if smoke { size::Chosen::default() } else { size::Chosen::load() };
+    let layout = if smoke { size::Layout::new(size::Chosen::default(), false) } else { size::Layout::load() };
     let events = EventLoopBuilder::<Action>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Waves")
@@ -412,7 +422,7 @@ fn main() {
             include_bytes!(concat!(env!("OUT_DIR"),"/waves.rgba")).to_vec(),32,32
         ).unwrap()))
         .with_transparent(true)
-        .with_inner_size(LogicalSize::new(chosen.width, 228.))
+        .with_inner_size(LogicalSize::new(layout.chosen.width, 228.))
         .with_visible(false)
         .with_decorations(false)
         // tao keeps an invisible resize frame around undecorated windows with a shadow. The
@@ -458,7 +468,7 @@ fn main() {
         spotify_status: "waiting",
         lyric_status: None,
         clock: (0, false, Instant::now(), 0),
-        layout: size::Layout::new(chosen, !smoke),
+        layout,
         dock,
         glide: None,
         spots: spots::Spots::load(!smoke),
@@ -511,12 +521,9 @@ fn main() {
                 // Only a drag that started on an edge changes the size the person chose.
                 if app.layout.sizing && native::left_button_down() {
                     app.layout.dragged(size, app.window.scale_factor());
-                } else {
-                    app.layout.sizing = false;
                 }
             }
             Event::UserEvent(Action::Page(n,msg)) if n == app.epoch => {
-                if app.layout.sizing && !native::left_button_down() { app.layout.sizing = false; }
                 match msg.as_str() {
                 "close" => { app.layout.save_now(); *flow = ControlFlow::Exit; return; }
                 "shuffle" => app.command(Control::Shuffle),
@@ -638,14 +645,17 @@ fn main() {
                 s if s.starts_with("dial:close:") => app.dial.close(s[11..].parse::<usize>().ok()),
                 "reset-lyric-height" => app.layout.lyric_height = None,
                 "resize-end" => {
-                    app.layout.sizing = false;
-                    app.fit_screen();
+                    if !app.dock.moving {
+                        app.finish_resize();
+                        app.fit_screen();
+                    }
                 }
                 s if s.starts_with("resize:") => {
                     if let Some(edge) = size::edge(&s[7..]) {
                         let side = matches!(&s[7..], "e" | "w");
                         app.layout.start(side);
                         app.layout.corner = s[7..].len() == 2;
+                        app.layout.from_top = s[7..].starts_with('n');
                         if app.window.drag_resize_window(edge).is_err() {
                             app.layout.sizing = false;
                             app.script("window.endResize?.()");
@@ -835,7 +845,7 @@ fn main() {
                 if app.dock.set_preview(sides) { app.reshape(); }
             }
             Event::UserEvent(Action::Dock(native::Placement::Settled)) => {
-                let resized = std::mem::take(&mut app.layout.sizing);
+                let resized = app.finish_resize();
                 app.script("window.endResize?.()");
                 // A throw picks its slot from where it would coast to, so a quick flick
                 // toward a corner docks there. A slow drop behaves as before.
@@ -916,7 +926,7 @@ fn main() {
             phase += 1;
         }
         app.layout.save_due();
-        if app.dock.morph_due() { native::shape(&app.window, app.dock.region); }
+        if app.dock.morph_due(app.reduce_motion) { native::shape(&app.window, app.dock.region); }
         let mut frame = None;
         if let Some((m, start)) = app.glide {
             let t = if app.reduce_motion { m.end } else { start.elapsed().as_secs_f64() };
@@ -941,7 +951,7 @@ fn main() {
             }
         }
         if let Some((_, start)) = app.layout.spring {
-            if start.elapsed().as_secs_f64() >= motion::LONGEST || app.reduce_motion || app.dock.moving {
+            if app.reduce_motion || app.dock.moving || app.layout.spring_done(app.window.scale_factor(), start.elapsed().as_secs_f64()) {
                 app.layout.spring = None;
             } else {
                 frame = Some(Instant::now() + Duration::from_millis(16));

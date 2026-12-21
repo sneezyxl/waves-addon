@@ -42,20 +42,46 @@ impl Chosen {
         let extra = v["lyricsExtra"].as_f64().filter(|e| e.is_finite()).unwrap_or(0.);
         Chosen { width: width.clamp(MIN_WIDTH, MAX_WIDTH), extra: extra.clamp(MIN_EXTRA, MAX_EXTRA) }
     }
+}
 
-    pub fn load() -> Chosen {
-        Self::path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map_or_else(Chosen::default, |t| Chosen::parse(&t))
+// Only explicit user choices belong in window.json. App-specific looks, screen
+// constraints and temporary panels may change the live layout before a save.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Preferences {
+    player: Chosen,
+    // (measured default, chosen height) in logical pixels. A short drawer
+    // must not reopen with a height learned from a different layout.
+    library: Option<(u32, f64)>,
+}
+
+impl Preferences {
+    fn parse(text: &str) -> Self {
+        let data: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let library = data["libraryBase"].as_u64().zip(data["libraryHeight"].as_f64())
+            .filter(|(base, height)| (56..=4096).contains(base)
+                && height.is_finite() && (1.0..=7936.).contains(height))
+            .map(|(base, height)| (base as u32, height));
+        Self { player: Chosen::parse(text), library }
+    }
+
+    fn encode(&self) -> String {
+        let mut data = serde_json::json!({
+            "width": self.player.width.round(),
+            "lyricsExtra": self.player.extra.round()
+        });
+        if let Some((base, height)) = self.library {
+            data["libraryBase"] = base.into();
+            data["libraryHeight"] = height.into();
+        }
+        data.to_string()
     }
 
     fn save(&self) {
-        let Some(path) = Self::path() else { return };
+        let Some(path) = Chosen::path() else { return };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let json = serde_json::json!({"width": self.width.round(), "lyricsExtra": self.extra.round()});
-        let _ = std::fs::write(path, json.to_string());
+        let _ = std::fs::write(path, self.encode());
     }
 }
 
@@ -75,6 +101,8 @@ pub fn edge(name: &str) -> Option<ResizeDirection> {
 
 pub struct Layout {
     pub chosen: Chosen,
+    preferences: Preferences,
+    pub from_top: bool,
     // Content height in CSS px and whether the lyrics pane can take extra height.
     natural: f64,
     pub grow: bool,
@@ -103,7 +131,13 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, wide_player: false, wide_lyrics: false, lyric_height: None, corner: false, library: false, library_height: None, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, save_at: None }
+        Layout { preferences: Preferences { player: chosen, library: None }, from_top: false, chosen, natural: 228., grow: false, wide_player: false, wide_lyrics: false, lyric_height: None, corner: false, library: false, library_height: None, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, save_at: None }
+    }
+
+    pub fn load() -> Self {
+        let preferences = Chosen::path().and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|text| Preferences::parse(&text)).unwrap_or_default();
+        Self { preferences, ..Self::new(preferences.player, true) }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
@@ -147,6 +181,7 @@ impl Layout {
             self.library_height = Some(self.height());
         }
         self.corner = false;
+        self.from_top = false;
         self.side = side;
         self.spring = None;
         self.sizing = true;
@@ -157,6 +192,11 @@ impl Layout {
         // The monitor work area is the final bound. A fixed 540px cap cropped
         // wide players and longer settings panels before they reached it.
         self.natural = height.clamp(56, 4096) as f64;
+        if self.library && self.library_height.is_none() {
+            self.library_height = self.preferences.library
+                .filter(|(base, _)| *base == self.natural as u32)
+                .map(|(_, height)| height);
+        }
         self.grow = grow;
         self.zoom = zoom;
     }
@@ -201,6 +241,15 @@ impl Layout {
         self.spring = Some(((size.width as i32, size.height as i32), Instant::now()));
     }
 
+    // The closed-form spring supplies its own half-pixel stopping time. Avoid
+    // waking the renderer for the rest of the 600 ms safety timeout.
+    pub fn spring_done(&self, scale: f64, elapsed: f64) -> bool {
+        let Some(((w, h), _)) = self.spring else { return true };
+        let to = self.target(scale, (u32::MAX, u32::MAX));
+        let duration = |start: i32, end: u32| crate::motion::RESIZE.settle_time(start as f64 - end as f64, 0.);
+        elapsed >= duration(w, to.width).max(duration(h, to.height))
+    }
+
     pub fn settle(&self, window: &Window, anchor: Option<Anchor>) {
         let Some((work, scale)) = Self::screen(window, anchor) else { return };
         let tall = scale * self.zoom;
@@ -214,18 +263,24 @@ impl Layout {
             window.set_inner_size_constraints(WindowSizeConstraints::new(
                 px(if self.artwork_only { target.width as f64 } else { (MIN_WIDTH * tall).min(w) }),
                 px(if self.artwork_only { target.height as f64 } else { (bottom * tall).ceil().clamp(1., h) }),
-                px((MAX_WIDTH * tall).min(w)),
-                px(((self.natural + max_extra) * tall).ceil().min(h)),
+                px(if self.artwork_only { target.width as f64 } else { (MAX_WIDTH * tall).min(w) }),
+                px(if self.artwork_only { target.height as f64 } else { ((self.natural + max_extra) * tall).ceil().min(h) }),
             ));
         }
         if self.spring.is_none() {
             let (lo, hi, pin) = self.height_rule(tall, h);
             let grow_up = anchor.is_some_and(|a| a.v.grows() < 0);
-            crate::native::set_height_rule(lo, hi, pin, grow_up);
+            if self.artwork_only {
+                // Both sides of a tile are bounded by the shorter work-area dimension.
+                let side = self.target(scale, (work.width() as u32, work.height() as u32)).width as i32;
+                crate::native::set_height_rule(side, side, side, grow_up);
+            } else {
+                crate::native::set_height_rule(lo, hi, pin, grow_up);
+            }
         }
         if self.sizing {
             // The content height follows the width the person is dragging to.
-            crate::native::enforce_height(window, self.side);
+            crate::native::enforce_height(window, self.side, self.from_top);
             return;
         }
         let Some(now) = crate::native::window_rect(window) else { return };
@@ -253,6 +308,8 @@ impl Layout {
 
     // Edges edit one dimension. A corner edits both, without toggling a feature.
     pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) {
+        if self.artwork_only || size.width == 0 || size.height == 0 || !scale.is_finite() || scale <= 0. { return; }
+        let old = self.preferences;
         let logical: LogicalSize<f64> = size.to_logical(scale * self.zoom);
         let added = logical.height - self.natural;
         let mut next = self.chosen;
@@ -261,14 +318,16 @@ impl Layout {
             self.lyric_height = Some(logical.height.clamp(74., 4096.));
         } else if self.library && !self.side {
             let (lo, hi) = self.limits();
-            self.library_height = Some(self.natural + added.clamp(lo, hi));
+            let height = self.natural + added.clamp(lo, hi);
+            self.library_height = Some(height);
+            self.preferences.library = Some((self.natural as u32, height));
         } else if self.grow && !self.side {
             next.extra = added.clamp(MIN_EXTRA, MAX_EXTRA);
         }
-        if next != self.chosen {
-            self.chosen = next;
-            self.queue_save();
-        }
+        if next.width != self.chosen.width { self.preferences.player.width = next.width; }
+        if next.extra != self.chosen.extra { self.preferences.player.extra = next.extra; }
+        self.chosen = next;
+        if old != self.preferences { self.queue_save(); }
     }
 
     fn queue_save(&mut self) {
@@ -285,7 +344,7 @@ impl Layout {
 
     pub fn save_now(&mut self) {
         if self.save_at.take().is_some() {
-            self.chosen.save();
+            self.preferences.save();
         }
     }
 }
@@ -445,4 +504,89 @@ fn slim_lyrics_and_full_lyrics_share_a_drag_but_not_the_saved_card_height() {
     layout.fit(74, true, 1.);
     assert_eq!(layout.target(1.25, (1920,1040)).height, 93);
     assert_eq!(layout.chosen.extra, -115.);
+}
+
+#[test]
+fn saved_geometry_survives_temporary_panels_and_delayed_writes() {
+    let legacy = Preferences::parse(r#"{"width":390,"lyricsExtra":-60}"#);
+    assert_eq!(legacy.library, None);
+    let mut layout = Layout::new(legacy.player, true);
+    layout.start(true);
+    layout.dragged(PhysicalSize::new(920, 300), 1.);
+    assert!(layout.save_at.is_some());
+    // A different foreground app applies its look before the debounce expires.
+    layout.chosen = Chosen { width: 1120., extra: 50. };
+    layout.library = true;
+    layout.fit(285, false, 1.);
+    layout.start(false);
+    layout.dragged(PhysicalSize::new(1120, 335), 1.);
+    layout.library = false;
+    layout.fit(470, false, 1.);
+    let saved = Preferences::parse(&layout.preferences.encode());
+    assert_eq!(saved.player, Chosen { width: 920., extra: -60. });
+    assert_eq!(saved.library, Some((285, 335.)));
+    let mut reopened = Layout::new(saved.player, false);
+    reopened.preferences = saved;
+    reopened.library = true;
+    reopened.fit(570, false, 1.);
+    assert_eq!(reopened.height(), 570.);
+    reopened.fit(285, false, 1.);
+    assert_eq!(reopened.height(), 335.);
+    assert_eq!(Preferences::parse(r#"{"libraryBase":285,"libraryHeight":-1}"#).library, None);
+}
+
+#[test]
+fn slim_bar_and_tile_never_replace_card_preferences() {
+    for width in [720., 920., 1745.] {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let chosen = Chosen { width, extra: 230. };
+            let mut l = Layout::new(chosen, false);
+            l.wide_player = true;
+            l.fit(74, false, 1.);
+            let before = l.target(scale, (4096, 2160));
+            l.wide_player = false;
+            l.wide_lyrics = true;
+            l.fit(74, true, 1.);
+            assert_eq!(l.target(scale, (4096, 2160)), before);
+            l.wide_lyrics = false;
+            l.artwork_only = true;
+            l.fit(88, false, 1.);
+            l.start(true);
+            l.dragged(PhysicalSize::new(100, 100), scale);
+            assert_eq!(l.target(scale, (64, 110)), PhysicalSize::new(64, 64));
+            assert_eq!(l.chosen, chosen);
+        }
+    }
+}
+
+#[test]
+fn breakpoints_fit_negative_origin_monitors_at_each_scale() {
+    use crate::dock::Axis;
+    let work = Rect { left: -1366, top: -700, right: 0, bottom: 28 };
+    let anchor = Anchor { monitor: (-1366, -700), h: Axis::End, v: Axis::End };
+    for width in [280., 320., 359., 360., 361., 390., 519., 520., 521., 719., 720., 721., 799., 800., 801., 1745.] {
+        let chosen = Chosen { width, extra: 0. };
+        let mut l = Layout::new(chosen, false);
+        for scale in [1., 1.25, 1.5, 2.] {
+            for h in [74, 143, 144, 145, 228, 285, 383, 384, 385, 493, 570, 4096] {
+                l.fit(h, false, 1.);
+                let r = l.frame(scale, work, Some(anchor), work);
+                assert_eq!((r.right, r.bottom), (work.right, work.bottom));
+                assert!(r.left >= work.left && r.top >= work.top);
+                assert_eq!(r.height(), ((h as f64 * scale).ceil() as i32).min(work.height()));
+                assert_eq!(r.width(), ((width * scale).round() as i32).min(work.width()));
+                assert_eq!(l.chosen, chosen);
+            }
+        }
+    }
+}
+
+#[test]
+fn resize_stops_waking_after_settling() {
+    let mut l = Layout::new(Chosen::default(), false);
+    l.spring = Some(((390, 228), Instant::now()));
+    assert!(l.spring_done(1., 0.));
+    l.fit(461, true, 1.);
+    assert!(!l.spring_done(1., 0.));
+    assert!(l.spring_done(1., 0.5));
 }

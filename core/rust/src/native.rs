@@ -223,13 +223,13 @@ fn rule_rect(r: &mut RECT, edge: u32) {
 }
 
 /// Mid-drag, when the content height changed between mouse moves: apply the rule now.
-pub fn enforce_height(window: &Window, side: bool) {
+pub fn enforce_height(window: &Window, side: bool, from_top: bool) {
     let Some(h) = hwnd(window) else { return };
     unsafe {
         let mut r: RECT = std::mem::zeroed();
         if GetWindowRect(h, &mut r) == 0 { return; }
         let before = r;
-        rule_rect(&mut r, if side { WMSZ_LEFT } else { WMSZ_BOTTOM });
+        rule_rect(&mut r, if side { WMSZ_LEFT } else if from_top { WMSZ_TOP } else { WMSZ_BOTTOM });
         if (r.top, r.bottom) != (before.top, before.bottom) {
             SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
