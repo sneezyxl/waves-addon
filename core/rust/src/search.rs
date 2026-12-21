@@ -134,8 +134,18 @@ impl Spotify {
     // Wait for an element while keeping focus where the person left it.
     pub(crate) fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str,
         control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
+        self.wait_for_any(guard, property, &[value], control, limit)
+    }
+
+    // Same, for an element whose property has any of these values.
+    pub(crate) fn wait_for_any(&self, guard: &Focus, property: UIA_PROPERTY_ID, values: &[&str],
+        control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
         let root = self.root()?;
-        let mut cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
+        let mut cond = self.condition(property, VARIANT::from(BSTR::from(*values.first()?)))?;
+        for value in &values[1..] {
+            let other = self.condition(property, VARIANT::from(BSTR::from(*value)))?;
+            cond = unsafe { self.client.CreateOrCondition(&cond, &other).ok()? };
+        }
         if let Some(control) = control {
             let only = self.condition(UIA_ControlTypePropertyId, VARIANT::from(control.0))?;
             cond = unsafe { self.client.CreateAndCondition(&cond, &only).ok()? };
@@ -347,8 +357,10 @@ fn find(spotify: &Spotify, term: &str, proxy: &Proxy) -> Result<Vec<Item>, &'sta
         // The page keeps the previous results until this title appears.
         // The Document shares this name but also holds the Your Library sidebar, so only
         // the Group of the results page counts.
+        // Spotify may spell the spaces of the term as "+" in that title.
         let title = format!("Search for {term} | Spotify");
-        let page = spotify.wait_for(&guard, UIA_NamePropertyId, &title, Some(UIA_GroupControlTypeId), Duration::from_secs(4))
+        let plus = format!("Search for {} | Spotify", term.replace(' ', "+"));
+        let page = spotify.wait_for_any(&guard, UIA_NamePropertyId, &[&title, &plus], Some(UIA_GroupControlTypeId), Duration::from_secs(4))
             .ok_or("Spotify did not return results in time.")?;
         // Rows render a moment after the title changes, and elements can vanish mid-read.
         let end = Instant::now() + Duration::from_millis(1500);

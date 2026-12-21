@@ -16,7 +16,7 @@ use windows_sys::Win32::{
     System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE},
     UI::WindowsAndMessaging::{
         GetForegroundWindow, GetLayeredWindowAttributes, GetSystemMetrics, GetWindowLongW,
-        GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, SetLayeredWindowAttributes,
+        GetWindowPlacement, GetWindowThreadProcessId, PeekMessageW, MSG, PM_NOREMOVE, IsIconic, IsWindow, SetForegroundWindow, SetLayeredWindowAttributes,
         SetWindowLongW, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, LWA_ALPHA, SM_XVIRTUALSCREEN,
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT,
         WS_EX_LAYERED,
@@ -237,6 +237,10 @@ fn guard() {
 /// `Waves.exe --park-guard <pid>`: wait for that Waves to exit, then undo any park it left.
 pub fn run_guard(pid: u32) {
     unsafe {
+        // Checking for messages once tells Windows this process has started, which ends the
+        // busy "starting" cursor.
+        let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if process.is_null() { recover(); return; }
         WaitForSingleObject(process, INFINITE);
