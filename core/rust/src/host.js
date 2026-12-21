@@ -458,6 +458,7 @@
   function stopClock() { clearInterval(timer); anchor = null }
   function updateClock() {
     clearInterval(timer)
+    paintPager()
     if (!artworkOnly && !lyrics.hidden && anchor?.playing && appearance.hidden) {
       timer = setInterval(() => {
         const positionMs = Math.min(current.durationMs, Math.round(anchor.positionMs + performance.now() - anchor.at))
@@ -1176,7 +1177,6 @@
       }
       panel.toggleAttribute('data-paused', !p.playing)
       anchor = {...p,at:performance.now()}
-      paintPager()
       updateClock()
     }
     if (event.type === 'track_updated') fitTitles()
