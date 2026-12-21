@@ -540,8 +540,13 @@
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.
-  save.title = save.ariaLabel = 'Search, Liked Songs and playlists'
-  save.querySelector('svg').innerHTML = '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>'
+  function libraryButton() {
+    save.title = save.ariaLabel = library.hidden ? 'Search, Liked Songs and playlists' : 'Back to player (Esc)'
+    save.querySelector('svg').innerHTML = library.hidden
+      ? '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>'
+      : '<path d="M20 12H4m7-7-7 7 7 7"/>'
+  }
+  libraryButton()
   library.addEventListener('focusin', e => { lastFocus = e.target })
   library.removeAttribute('aria-labelledby')
   library.ariaLabel = 'Spotify library'
@@ -758,6 +763,7 @@
     if (library.hidden) closeExtras(save)
     if (!library.hidden && appearance.hidden) scroll = results.scrollTop
     library.hidden = !library.hidden
+    libraryButton()
     save.setAttribute('aria-expanded',String(!library.hidden))
     if (!library.hidden) {
       returnFromVolume = false
@@ -822,7 +828,12 @@
     }
   }
   document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || !appearance.hidden || appearance.contains(e.target)) return
+    if (e.defaultPrevented || e.isComposing || panel.hidden) return
+    const back = e.altKey && e.key === 'ArrowLeft' && !e.ctrlKey && !e.shiftKey && !e.metaKey
+    if (!back && (e.key !== 'Escape' || !appearance.hidden || appearance.contains(e.target))) return
+    if (!appearance.hidden) { e.preventDefault(); settings.click(); return }
+    if (sound.hidden && library.hidden && lyrics.hidden) return
+    e.preventDefault()
     if (!sound.hidden) speaker.click()
     else if (!library.hidden) { save.click(); save.focus({preventScroll:true}) }
     else if (!lyrics.hidden) expand.click()
@@ -1245,10 +1256,6 @@
     if (root.dataset.grow !== grow) root.dataset.grow = grow
     flush = sides
     root.dataset.flush = sides
-    // The settle pulse grows out of the corner or edge Waves is docked to.
-    const x = sides.includes('w') ? 'left' : sides.includes('e') ? 'right' : 'center'
-    const y = sides.includes('n') ? 'top' : sides.includes('s') ? 'bottom' : 'center'
-    root.style.setProperty('--waves-origin', x + ' ' + y)
     ;['tl', 'tr', 'br', 'bl'].forEach((c, i) => root.style.setProperty('--waves-r-' + c, radii[i] + 'px'))
   }
   // Core restores lyrics open or closed as part of an app's remembered spot.
@@ -1256,15 +1263,6 @@
     lyricsWanted = on
     if (on) restoreLyrics()
     else if (!lyrics.hidden) temporarily(() => expand.click())
-  }
-
-  // Waves has slid into its dock slot: a short press-and-release, like a piece clicking in.
-  window.dockLanded = () => {
-    for (const card of [panel, waiting]) {
-      if (card.hidden || reduced()) continue
-      card.animate([{transform: 'scale(1)'}, {transform: 'scale(.965)', offset: .35}, {transform: 'scale(1.006)', offset: .75}, {transform: 'scale(1)'}],
-        {duration: 260, easing: 'ease-out'})
-    }
   }
 
   send('ready')

@@ -838,19 +838,16 @@ fn main() {
                     .flatten()
                     .and_then(|(work, now)| {
                         let reach = native::reach(&app.window);
-                        let ahead = motion::projected(now, velocity);
-                        let sides = dock::Sides::landing(ahead, work, reach);
-                        if !sides.any() { return None; }
-                        // Dragged onto a smaller or more scaled monitor, the window can be
-                        // bigger than this screen. Fit it first, then snap the fitted size.
-                        let fitted = app.layout.frame(app.window.scale_factor(), work, None, ahead);
-                        Some((now, dock::snap(fitted, work, reach), sides, work))
+                        let fitted = app.layout.frame(app.window.scale_factor(), work, None, now);
+                        let (to, carry) = motion::landing(fitted, work, reach, velocity);
+                        let sides = dock::Sides::landing(to, work, reach);
+                        sides.any().then_some((now, to, sides, work, carry))
                     });
                 match slot {
                     // Let go near a slot, or thrown toward one: spring into it, then dock.
-                    Some((now, to, sides, work)) if to != now => {
+                    Some((now, to, sides, work, carry)) if to != now => {
                         if app.dock.set_preview(Some(sides)) { app.reshape(); }
-                        let m = motion::Motion::new(now, to, velocity, motion::DOCK, work);
+                        let m = motion::Motion::new(now, to, carry, motion::DOCK, work);
                         app.glide = Some((m, Instant::now()));
                     }
                     _ => {
@@ -932,7 +929,6 @@ fn main() {
                     app.settle();
                     app.moved();
                 }
-                app.script("window.dockLanded?.()");
             } else {
                 frame = Some(Instant::now() + Duration::from_millis(8));
             }

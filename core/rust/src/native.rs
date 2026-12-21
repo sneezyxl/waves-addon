@@ -162,8 +162,12 @@ pub enum Placement {
 }
 
 /// How close, in physical pixels, Waves has to come to an edge to dock there.
+fn magnetic_reach(dpi: u32) -> i32 {
+    28 * dpi.max(96) as i32 / 96
+}
+
 pub fn reach(window: &Window) -> i32 {
-    hwnd(window).map_or(48, |h| 48 * unsafe { GetDpiForWindow(h) }.max(96) as i32 / 96)
+    hwnd(window).map_or(28, |h| magnetic_reach(unsafe { GetDpiForWindow(h) }))
 }
 
 // Recent window positions during this drag (x, y, time), for the release speed of a throw.
@@ -247,7 +251,7 @@ unsafe extern "system" fn dock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: 
             trail_push(r.left, r.top);
             let bits = match monitor_info(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)) {
                 Some((work, _)) if GetKeyState(VK_MENU as i32) >= 0 => {
-                    let reach = 48 * GetDpiForWindow(h).max(96) as i32 / 96;
+                    let reach = magnetic_reach(GetDpiForWindow(h));
                     crate::dock::Sides::landing(rect(*r), work, reach).bits()
                 }
                 _ => 0,
