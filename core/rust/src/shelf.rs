@@ -13,7 +13,6 @@ use windows::{
     core::{BSTR, VARIANT},
     Win32::UI::Accessibility::*,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
 
 type El = IUIAutomationElement;
 
@@ -558,7 +557,7 @@ pub fn failure(view: &str, text: &str) -> serde_json::Value {
 }
 
 fn usable(s: &Spotify) -> Result<(), &'static str> {
-    if unsafe { IsIconic(s.hwnd.0) } != 0 {
+    if !crate::park::awake(s.hwnd.0, s.pid) {
         return Err("Spotify is minimized. Restore its window and try again.");
     }
     Ok(())
