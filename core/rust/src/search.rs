@@ -20,7 +20,7 @@ use windows::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
     SetForegroundWindow,
 };
 
@@ -175,6 +175,7 @@ pub(crate) type Proxy = tao::event_loop::EventLoopProxy<crate::Action>;
 
 impl Focus {
     pub(crate) fn new(spotify: u32, proxy: &Proxy) -> Focus {
+        crate::park::touch();
         let before = unsafe { GetForegroundWindow() };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(before, &mut pid) };
@@ -183,6 +184,7 @@ impl Focus {
     }
 
     pub(crate) fn restore(&self) {
+        crate::park::touch();
         if self.before.is_null() { return; }
         unsafe {
             let mut before = 0;
@@ -319,7 +321,7 @@ fn failure(term: &str, text: &str) -> serde_json::Value {
 }
 
 fn find(spotify: &Spotify, term: &str, proxy: &Proxy) -> Result<Vec<Item>, &'static str> {
-    if unsafe { IsIconic(spotify.hwnd.0) } != 0 {
+    if !crate::park::awake(spotify.hwnd.0, spotify.pid) {
         return Err("Spotify is minimized. Restore its window and try again.");
     }
     let end = Instant::now() + Duration::from_secs(2);

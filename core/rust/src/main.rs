@@ -9,6 +9,7 @@ mod like;
 mod lyrics;
 mod native;
 mod page;
+mod park;
 mod search;
 mod shelf;
 mod size;
@@ -409,6 +410,11 @@ impl Host {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--park-guard") {
+        if let Some(pid) = args.get(i + 1).and_then(|p| p.parse().ok()) { park::run_guard(pid); }
+        return;
+    }
     let smoke = std::env::args().any(|arg| arg == "--smoke");
     if !smoke && !native::first_instance() {
         return;
@@ -484,7 +490,7 @@ fn main() {
         if update::COMMIT.is_empty() { app.updates.note = "Local build. Updates come with main builds".into(); }
         else if on { app.updates.tx = Some(update::start(app.proxy.clone(), true)); }
     }
-    if !smoke { native::watch_front(app.proxy.clone()); }
+    if !smoke { native::watch_front(app.proxy.clone()); park::watch(); }
     app.fit_screen();
     if !smoke { app.spotify_tx = Some(spotify_lyrics::start(app.proxy.clone())); }
     app.show();
@@ -504,6 +510,8 @@ fn main() {
     let mut phase = 0;
     let mut deadline = None;
     events.run(move |event,target,flow| {
+        // Waves is closing: a Spotify it kept awake goes back to minimized.
+        if matches!(event, Event::LoopDestroyed) { park::release(); }
         match event {
             Event::WindowEvent {event:WindowEvent::CloseRequested,window_id,..} if window_id == app.window.id() => {
                 app.layout.save_now();

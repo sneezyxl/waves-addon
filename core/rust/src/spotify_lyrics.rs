@@ -21,7 +21,6 @@ use windows::{
         UI::Accessibility::*,
     },
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Page { pub lines: Vec<String>, pub current: Option<usize> }
@@ -430,7 +429,7 @@ fn step(reader: &mut Option<Reader>, client: &IUIAutomation, scanned: &mut Insta
     if reader.as_ref().is_some_and(|r| !r.spotify.alive()) { *reader = None; }
     if reader.is_none() { *reader = Spotify::find(client).and_then(Reader::new); }
     let Some(r) = reader.as_mut() else { return State::Off("Open Spotify Desktop for its lyrics.") };
-    if unsafe { IsIconic(r.spotify.hwnd.0) } != 0 { return State::Off(MINIMIZED) }
+    if !crate::park::awake(r.spotify.hwnd.0, r.spotify.pid) { return State::Off(MINIMIZED) }
     if r.content.is_none() || scanned.elapsed() >= RESCAN {
         *scanned = Instant::now();
         match open_lyrics(&r.spotify, proxy, may_open) {
