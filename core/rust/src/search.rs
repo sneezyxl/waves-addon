@@ -266,6 +266,9 @@ pub(crate) fn gather(el: &IUIAutomationElement, row: &mut Row) {
         if n == "Play" || n.starts_with("Play ") {
             if row.play.is_none() { row.play = Some(el.clone()); }
             row.plays.push((n, el.clone()));
+        } else if n.starts_with("Pause ") {
+            // The playing row: shown, never pressed.
+            row.plays.push((n, el.clone()));
         }
     }
     for c in children(el) { gather(&c, row); }
@@ -275,7 +278,27 @@ fn auto_id(el: &IUIAutomationElement) -> String {
     unsafe { el.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default() }
 }
 
+// Rows whose title isn't a link (an artist's Popular songs) only name the song in their
+// "Play <song> by <artist>" button. A local key stands in for the track id; it never
+// reaches Spotify as a URI.
+fn unlinked_track(label: &str, artists: &str) -> Option<(String, String)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let said = label.strip_prefix("Play ").or_else(|| label.strip_prefix("Pause "))?.trim();
+    let (title, by) = said.rsplit_once(" by ")?;
+    if title.trim().is_empty() { return None; }
+    let mut key = DefaultHasher::new();
+    (title.trim(), by.trim(), artists).hash(&mut key);
+    Some((format!("song-{:016x}", key.finish()), title.trim().to_owned()))
+}
+
 fn from_row(row: Row) -> Option<Item> {
+    if !row.links.iter().any(|l| l.0 == Kind::Track) {
+        let artists: Vec<_> = row.links.iter().filter(|l| l.0 == Kind::Artist).map(|l| l.2.clone()).collect();
+        let artists = artists.join(", ");
+        if let Some((id, title)) = row.plays.iter().find_map(|(label, _)| unlinked_track(label, &artists)) {
+            return Some(Item { kind: Kind::Track, id, name: title, sub: artists, section: String::new(), play: row.play, open: None });
+        }
+    }
     if let Some((_, id, title)) = row.links.iter().find(|l| l.0 == Kind::Track) {
         let artists: Vec<_> = row.links.iter().filter(|l| l.0 == Kind::Artist).map(|l| l.2.clone()).collect();
         return Some(Item { kind: Kind::Track, id: id.clone(), name: title.clone(), sub: artists.join(", "),
@@ -309,35 +332,61 @@ struct Page {
     plays: Vec<(String, IUIAutomationElement)>,
     chips: Vec<Chip>,
     cards: bool,
+    // Texts that may head what follows them: (depth, order seen, text).
+    texts: Vec<(usize, usize, String)>,
+    seen: usize,
 }
 
 // Names that only wrap the page, never a section heading.
-fn heading<'a>(path: &'a [String], item: &str) -> Option<&'a str> {
-    path.iter().rev().map(|n| n.trim()).find(|n| !n.is_empty() && *n != item.trim()
-        && !n.starts_with("Search for ") && !n.starts_with("Play ") && *n != "Search results"
-        && *n != "Main" && *n != "Spotify" && *n != "Your Library")
+fn heading_name(n: &str, item: &str) -> bool {
+    !n.is_empty() && n != item.trim() && !n.starts_with("Search for ") && !n.ends_with("| Spotify")
+        && !n.starts_with("Play ") && !n.starts_with("Pause ") && n != "Search results"
+        && n != "Main" && n != "Spotify" && n != "Your Library"
 }
 
-fn add(page: &mut Page, mut item: Item, path: &[String], loose: bool) {
-    item.section = heading(path, &item.name).unwrap_or(item.kind.plural()).to_owned();
+// The latest heading above an item: a named group around it ("Discography") or a text just
+// before it at its level ("Popular" sits beside its rows, not around them). Both carry the
+// order they were seen in; the newer one is the nearer heading.
+fn heading<'a>(path: &'a [(usize, String)], texts: &'a [(usize, usize, String)], item: &str) -> Option<&'a str> {
+    let group = path.iter().rev().find(|(_, n)| heading_name(n.trim(), item)).map(|(o, n)| (*o, n));
+    let text = texts.iter().rev().find(|(_, _, n)| heading_name(n.trim(), item)).map(|(_, o, n)| (*o, n));
+    [group, text].into_iter().flatten().max_by_key(|x| x.0).map(|x| x.1.trim())
+}
+
+fn add(page: &mut Page, mut item: Item, path: &[(usize, String)], loose: bool) {
+    item.section = heading(path, &page.texts, &item.name).unwrap_or(item.kind.plural()).to_owned();
     page.found.push((item, loose));
 }
 
-// DataGrid rows are one result each. Cards carry their item in an element id
-// ("card-title-spotify:playlist:<id>-0"); older layouts only have links. Every named
-// container on the way down is a candidate heading, so results keep Spotify's sections.
-fn collect(el: &IUIAutomationElement, path: &mut Vec<String>, page: &mut Page) {
+// Rows (in a DataGrid or loose) are one result each. Cards carry their item in an element id
+// ("card-title-spotify:playlist:<id>-0"); older layouts only have links. Named containers
+// on the way down and texts beside the results are candidate headings, so results keep
+// Spotify's sections.
+fn collect(el: &IUIAutomationElement, depth: usize, path: &mut Vec<(usize, String)>, page: &mut Page) {
+    // A text heading only covers what follows it at its own level or deeper.
+    while page.texts.last().is_some_and(|t| t.0 > depth) { page.texts.pop(); }
+    page.seen += 1;
+    let order = page.seen;
     let control = kind(el);
-    if control == UIA_DataGridControlTypeId {
-        path.push(name(el));
-        for row in children(el) {
+    if control == UIA_DataGridControlTypeId || control == UIA_DataItemControlTypeId {
+        let rows = if control == UIA_DataGridControlTypeId {
+            path.push((order, name(el)));
+            let mut rows = Vec::new();
+            for c in children(el) { if kind(&c) == UIA_DataItemControlTypeId { rows.push(c) } else { rows.extend(children(&c)) } }
+            rows
+        } else { vec![el.clone()] };
+        for row in rows {
             let mut r = Row::default();
             gather(&row, &mut r);
             page.plays.extend(r.plays.iter().map(|(n, e)| (n.clone(), e.clone())));
             if let Some(item) = from_row(r) { add(page, item, path, false); }
         }
-        path.pop();
+        if control == UIA_DataGridControlTypeId { path.pop(); }
         return;
+    }
+    if control == UIA_TextControlTypeId {
+        let n = name(el).trim().to_owned();
+        if !n.is_empty() { page.texts.push((depth, order, n)); }
     }
     let id = auto_id(el);
     if let Some(rest) = id.strip_prefix("card-title-spotify:") {
@@ -346,7 +395,15 @@ fn collect(el: &IUIAutomationElement, path: &mut Vec<String>, page: &mut Page) {
         let item = parts.next().map(|i| i.rsplit_once('-').map_or(i, |(i, _)| i));
         if let (Some(k), Some(item)) = (k, item) {
             let n = name(el).trim().to_owned();
-            if !n.is_empty() && item.bytes().all(|b| b.is_ascii_alphanumeric()) && item.len() <= 64 {
+            let valid = item.bytes().all(|b| b.is_ascii_alphanumeric()) && item.len() <= 64;
+            // Some cards leave the id holder unnamed; the card's own link, just before it, names it.
+            let link = page.found.iter_mut().rev().take(4).find(|(i, loose)| *loose && i.kind == k && i.id == item);
+            let named = !n.is_empty();
+            if let (true, Some((found, loose))) = (valid, link) {
+                page.cards = true;
+                *loose = false;
+                if named { found.name = n; }
+            } else if valid && named {
                 page.cards = true;
                 add(page, Item { kind: k, id: item.into(), name: n, sub: String::new(), section: String::new(),
                     play: None, open: Some(el.clone()) }, path, false);
@@ -382,8 +439,8 @@ fn collect(el: &IUIAutomationElement, path: &mut Vec<String>, page: &mut Page) {
     }
     let named = control == UIA_GroupControlTypeId || control == UIA_ListControlTypeId
         || control == UIA_PaneControlTypeId || control == UIA_CustomControlTypeId;
-    if named { path.push(name(el)); }
-    for c in children(el) { collect(&c, path, page); }
+    if named { path.push((order, name(el))); }
+    for c in children(el) { collect(&c, depth + 1, path, page); }
     if named { path.pop(); }
 }
 
@@ -394,8 +451,8 @@ const MOST: usize = 80;
 // Also reads other Spotify pages made of the same sections, like an artist's (see shelf.rs).
 pub(crate) fn parse(root: &IUIAutomationElement) -> (Vec<Item>, Vec<Chip>) {
     let mut page = Page::default();
-    collect(root, &mut Vec::new(), &mut page);
-    let Page { found, plays, mut chips, cards } = page;
+    collect(root, 0, &mut Vec::new(), &mut page);
+    let Page { found, plays, mut chips, cards, .. } = page;
     // With cards on the page, plain links are their subtitles ("By X") except in sections
     // that hold no cards or rows at all, like the big Top result.
     let solid: Vec<String> = found.iter().filter(|(_, loose)| !loose).map(|(i, _)| i.section.clone()).collect();
@@ -634,10 +691,21 @@ fn search_sections_and_filters() {
     assert_eq!(filter_link("https://xpui.app.spotify.com/search/suicide%20boys"), Some("all"));
     assert_eq!(filter_link("https://xpui.app.spotify.com/search"), None);
     assert_eq!(filter_link("https://xpui.app.spotify.com/playlist/abc"), None);
-    let path = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-    assert_eq!(heading(&path(&["Search for suicide+boys | Spotify", "Featuring $uicideboy$", "Grey Day"]), "Grey Day"), Some("Featuring $uicideboy$"));
-    assert_eq!(heading(&path(&["Search for x | Spotify", "Songs", "Search results"]), "Kill Yourself"), Some("Songs"));
-    assert_eq!(heading(&path(&["Search for x | Spotify", "Search results"]), "a"), None);
+    let path = |names: &[&str]| names.iter().enumerate().map(|(i, n)| (i * 10, n.to_string())).collect::<Vec<_>>();
+    let none: Vec<(usize, usize, String)> = Vec::new();
+    assert_eq!(heading(&path(&["Search for suicide+boys | Spotify", "Featuring $uicideboy$", "Grey Day"]), &none, "Grey Day"), Some("Featuring $uicideboy$"));
+    assert_eq!(heading(&path(&["Search for x | Spotify", "Songs", "Search results"]), &none, "Kill Yourself"), Some("Songs"));
+    assert_eq!(heading(&path(&["Search for x | Spotify", "Search results"]), &none, "a"), None);
+    // Artist page: "Popular" is a text beside its rows; "Discography" a group opened after it.
+    let artist = path(&["Listen to The Marías Songs | Spotify"]);
+    let popular = vec![(3, 5, "Popular".to_string())];
+    assert_eq!(heading(&artist, &popular, "No One Noticed"), Some("Popular"));
+    let mut inside = artist.clone();
+    inside.push((40, "Discography".into()));
+    assert_eq!(heading(&inside, &popular, "Submarine"), Some("Discography"));
+    assert_eq!(unlinked_track("Play No One Noticed by The Marías", "The Marías").unwrap().1, "No One Noticed");
+    assert!(unlinked_track("Pause Sienna by The Marías", "The Marías").unwrap().0.starts_with("song-"));
+    assert!(unlinked_track("Play The Marías", "").is_none());
     assert_eq!(Kind::parse("user").map(Kind::plural), Some("Profiles"));
     assert_eq!(link("https://xpui.app.spotify.com/show/5CfCWKI5pZ28U0uOzXkDHe"), Some((Kind::Show, "5CfCWKI5pZ28U0uOzXkDHe".into())));
 }

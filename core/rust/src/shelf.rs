@@ -774,16 +774,20 @@ fn play_all(s: Option<&Spotify>, open: &mut Shelf, proxy: &Proxy) -> (bool, Opti
     let Some(s) = s else { return (false, uri) };
     if usable(s).is_err() { return (false, uri); }
     let guard = Focus::new(s.pid, proxy);
-    let wanted = format!("Play {}", open.title);
-    let ok = main_view(s).is_some_and(|scope| {
-        let buttons = find_typed(s, &scope, UIA_ButtonControlTypeId);
-        // An artist page's big button may be labelled just "Play".
-        buttons.iter().find(|b| name(b).trim() == wanted.trim())
-            .or_else(|| (open.view == View::Artist).then(|| buttons.iter().find(|b| name(b).trim() == "Play")).flatten())
-            .is_some_and(invoke)
-    });
+    let ok = press_play(s, &open.title, open.view == View::Artist);
     guard.settle(Duration::from_millis(400));
     (ok, uri)
+}
+
+// The big Play button of the page Spotify shows. An artist's is labelled just "Play".
+fn press_play(s: &Spotify, title: &str, bare: bool) -> bool {
+    let wanted = format!("Play {}", title.trim());
+    main_view(s).is_some_and(|scope| {
+        let buttons = find_typed(s, &scope, UIA_ButtonControlTypeId);
+        buttons.iter().find(|b| name(b).trim() == wanted)
+            .or_else(|| bare.then(|| buttons.iter().find(|b| name(b).trim() == "Play")).flatten())
+            .is_some_and(invoke)
+    })
 }
 
 // ---------- a playlist or album's songs ----------
@@ -844,6 +848,8 @@ fn open_artist(s: &Spotify, guard: &Focus, id: &str, title: &str, el: Option<El>
         if changed && songs { items = now; }
     }
     if items.is_empty() { return Err("Spotify didn't open that artist in time."); }
+    // Picking an artist plays them too, like Spotify's Play on their page.
+    let _ = press_play(s, title, true);
     let mut shelf = Shelf::new(View::Artist, title);
     shelf.items = items;
     shelf.done = true;
