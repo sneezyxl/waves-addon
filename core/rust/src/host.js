@@ -644,9 +644,14 @@
     send('find:' + term())
   }
   query.oninput = () => { clearTimeout(pending); pending = setTimeout(ask, 250) }
+  // Clicking back into the search box while a library view is open returns to the search,
+  // even when the text is unchanged (retyping the same term fires no input).
+  query.addEventListener('click', () => { if (shelf && term()) ask() })
   query.onkeydown = e => {
     if (e.key !== 'Enter') return
     e.preventDefault()
+    // From Browse, Playlists or an opened list, Enter starts a fresh search for the box's text.
+    if (shelf && term()) return ask()
     const first = results.querySelector('.result')
     if (first && shown === term()) first.click()
     else if (term()) send('spotify:search:' + term())
@@ -820,6 +825,7 @@
   }
   function openShelf(view, genre) {
     clearTimeout(pending)
+    shown = null
     const tab = view === 'genre' ? 'browse' : view
     for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',String(name === tab))
     shelf = {view, done:false, loading:true, count:0, title:view === 'genre' ? genre.name : titles[view]}
