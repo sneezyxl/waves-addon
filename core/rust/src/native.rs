@@ -419,7 +419,7 @@ fn destination(action:&str) -> Option<String> {
         "liked" => Some("spotify:collection:tracks".into()),
         "home" => Some("spotify:".into()),
         _ if action.split_once(':').is_some_and(|(kind,id)|
-            matches!(kind,"track"|"artist"|"album"|"playlist") &&
+            matches!(kind,"track"|"artist"|"album"|"playlist"|"show"|"episode"|"audiobook"|"user") &&
             !id.is_empty() && id.len()<=64 && id.bytes().all(|b|b.is_ascii_alphanumeric())) =>
             Some(format!("spotify:{action}")),
         _ => {
