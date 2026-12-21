@@ -182,6 +182,26 @@
   checkContrast(true)
   get('#themes [value=glass]').click()
   if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return fail('step6')
+  const clear = get('#clearGlass')
+  const surface = get('#surface')
+  const levels = () => [get('#density').value, get('#opacity').value].join('/')
+  const savedLevels = levels()
+  clear.click()
+  if (!clear.checked || getComputedStyle(surface).display !== 'none' ||
+      getComputedStyle(get('main'),'::after').display !== 'none' ||
+      getComputedStyle(get('#appearance')).textShadow === 'none' ||
+      !get('#opacity').disabled || !get('#density').disabled) return fail('clear-layers')
+  get('#themes [value=game]').click()
+  await Promise.resolve()
+  if (!clear.closest('label').hidden || get('#opacity').disabled ||
+      getComputedStyle(surface).display === 'none') return fail('clear-theme')
+  get('#themes [value=glass]').click()
+  await Promise.resolve()
+  if (!clear.checked || !get('main').hasAttribute('data-clear')) return fail('clear-return')
+  clear.click()
+  if (levels() !== savedLevels || get('#density').disabled || get('#opacity').disabled ||
+      getComputedStyle(surface).display === 'none' ||
+      getComputedStyle(get('main'),'::after').display === 'none') return fail('clear-restore')
   get('#themes [value=game]').click()
   if (!await fits(['#opacity','#quitPlayer']) || !get('#scene-row').hidden) return fail('step7')
   original.click()

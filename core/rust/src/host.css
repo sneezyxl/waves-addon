@@ -392,3 +392,22 @@ html[data-layout=banner] #library #results {
 }
 html[data-layout=banner] #library #spotifySearch input { min-width:0 }
 html[data-layout=banner] #player #library #results[data-shelf] { max-height:none }
+
+/* Clear Glass removes both the artwork wash and the independent reading tint.
+   Keep the halo local to glyphs and controls, even while a menu is open. */
+html main[data-theme=glass][data-clear] #surface,
+html main[data-theme=glass][data-clear]::after { display:none }
+html:not([data-layout=art]) main[data-theme=glass][data-clear] {
+  text-shadow:0 0 1px var(--paper), 0 1px 2px var(--paper), 0 0 5px var(--paper);
+}
+main[data-clear] button { text-shadow:inherit }
+main[data-clear] :is(#settings[aria-expanded=true], #appearance button[aria-pressed=true],
+    #lyric-style button[aria-pressed=true], #shortcuts button[aria-pressed=true]) {
+  text-shadow:none;
+  box-shadow:0 0 2px var(--paper);
+}
+main[data-clear] :is(svg, input[type=range], #play, #moveGrip, .sizeGrip) {
+  filter:drop-shadow(0 0 1px var(--paper)) drop-shadow(0 1px 2px var(--paper));
+}
+main[data-clear] #play svg { filter:none }
+main[data-clear] #appearance input:disabled { opacity:.55; cursor:default }
