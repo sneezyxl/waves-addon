@@ -571,6 +571,13 @@ fn main() {
                         app.script("notify('Search busy. Keep typing.')");
                     }
                 }
+                s if s.starts_with("filter:") && !smoke => {
+                    let id=s[7..].trim();
+                    if !id.is_empty() && id.len()<=32 && id.bytes().all(|b|b.is_ascii_alphabetic())
+                        && search_tx.try_send(search::Job::Filter(n,id.to_owned())).is_err() {
+                        app.script("notify('Search busy. Try again.')");
+                    }
+                }
                 s if s.starts_with("like:") && !smoke => {
                     let title = s[5..].trim();
                     if title.chars().count() <= 300 && search_tx.try_send(search::Job::Like(n, title.to_owned())).is_err() {

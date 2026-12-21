@@ -290,6 +290,19 @@ html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game])::after
 #library #results[data-shelf=browse] .result:not(.shelfBack)::after {
   width:7px; height:7px; transform:rotate(45deg); border:solid currentColor; border-width:2px 2px 0 0;
 }
+/* Playlists and albums open their songs: a chevron, like Browse, instead of Play. */
+#library #results .result.opens { padding-right:30px; position:relative }
+#library #results:is([data-shelf],:not([data-shelf])) .result.opens:not(.shelfBack)::after {
+  content:""; position:absolute; right:12px; top:calc(50% - 4px); width:7px; height:7px;
+  transform:rotate(45deg); border:solid currentColor; border-width:2px 2px 0 0;
+}
+#library #results .shelfPlay { align-items:flex-start }
+/* Spotify's search filters (All, Songs, Playlists...) as small chips. */
+#library #results .searchFilters { display:flex; flex-wrap:nowrap; justify-content:flex-start; gap:4px; margin:0 0 6px;
+  overflow-x:auto; scrollbar-width:none }
+#library #results .searchFilters button { flex:none }
+#library #results .searchFilters button { height:26px; padding:0 10px; border-radius:13px; font:600 12px "Segoe UI",sans-serif }
+#library #results .searchFilters button[aria-pressed=true] { background:var(--ink); color:var(--paper) }
 @media(max-width:340px) {
   #library #shortcuts button { font-size:12px }
   #lyric-style button { padding:0 8px }
