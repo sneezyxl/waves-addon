@@ -626,7 +626,8 @@
   for (const [view,button] of Object.entries(tabs)) {
     button.setAttribute('aria-pressed','false')
     button.onclick = () => {
-      // A second press goes back to the search.
+      // A failed load retries in place. A second press on a loaded list returns to search.
+      if (shelf?.failed && shelf.view === view) return openShelf(view)
       if (shelf && (shelf.view === view || view === 'browse' && shelf.view === 'genre')) return ask()
       openShelf(view)
     }
@@ -671,7 +672,18 @@
     shelf.loading = false
     results.querySelector('.shelfMore')?.remove()
     if (r.error) {
-      if (!shelf.count) { shelf.done = true; return status(r.error) }
+      if (!shelf.count) {
+        shelf.done = shelf.failed = true
+        status(r.error)
+        if (shelf.view === 'liked') {
+          const retry = document.createElement('button')
+          retry.type = 'button'
+          retry.textContent = 'Retry Liked Songs'
+          retry.onclick = () => openShelf('liked')
+          results.append(retry)
+        }
+        return
+      }
       shelf.done = true
       return
     }

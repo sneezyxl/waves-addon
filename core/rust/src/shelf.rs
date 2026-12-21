@@ -64,7 +64,7 @@ fn link(url: &str) -> Option<(&'static str, String)> {
 fn uri(text: &str) -> Option<(&'static str, String)> {
     let rest = text.strip_prefix("spotify:")?;
     let parts: Vec<&str> = rest.split(':').collect();
-    if parts.last() == Some(&"collection") || parts.first() == Some(&"collection") {
+    if matches!(parts.as_slice(), ["collection", "tracks"] | ["user", _, "collection"] | ["collection"]) {
         return Some(("collection", "tracks".into()));
     }
     if parts.len() != 2 { return None; }
@@ -253,6 +253,38 @@ fn read_lists(s: &Spotify, shelf: &mut Shelf) -> usize {
 
 // ---------- Liked Songs ----------
 
+// Some desktop builds expose two adjacent buttons and no listrow-title ID.
+// Only the library navigation button is safe here. Never invoke Play or Add.
+fn liked_navigation(label: &str) -> bool {
+    let label = label.trim();
+    label == "Liked Songs" || label.starts_with("Liked Songs Pinned Playlist •")
+        || label.starts_with("Liked Songs Playlist •")
+}
+
+fn liked_button(s: &Spotify) -> bool {
+    let Some(root) = s.root() else { return false };
+    find_typed(s, &root, UIA_DataGridControlTypeId).into_iter()
+        .filter(|grid| name(grid).trim() == "Your Library")
+        .flat_map(|grid| find_typed(s, &grid, UIA_ButtonControlTypeId))
+        .any(|button| liked_navigation(&name(&button)) && invoke(&button))
+}
+
+// In the linkless layout the title is only in the Play button's accessible
+// name. A local key distinguishes recordings and is rechecked on every pick.
+// It must never be handed to Spotify as a track URI.
+fn local_track(label: &str, artists: &str, album: &str, row: &str) -> Option<(String, String)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let description = label.strip_prefix("Play ").or_else(|| label.strip_prefix("Pause "))?.trim();
+    let title = description.strip_suffix(&format!(" by {artists}"))
+        .or_else(|| description.rsplit_once(" by ").map(|(t, _)| t))
+        .unwrap_or(description).trim();
+    if title.is_empty() || (artists.is_empty() && !description.contains(" by ")) { return None; }
+    let position = row.split_whitespace().next().and_then(|n| n.parse::<usize>().ok());
+    let mut hash = DefaultHasher::new();
+    (position, description, artists, album).hash(&mut hash);
+    Some((format!("row-{:016x}", hash.finish()), title.to_owned()))
+}
+
 fn liked_grid(s: &Spotify, title: &str) -> Option<El> {
     let scope = main_view(s)?;
     find_typed(s, &scope, UIA_DataGridControlTypeId).into_iter()
@@ -271,10 +303,25 @@ fn liked_rows(s: &Spotify, grid: &El) -> Vec<Entry> {
     for row in rows {
         let mut r = crate::search::Row::default();
         crate::search::gather(&row, &mut r);
-        let Some((_, id, title)) = r.links.iter().find(|l| l.0 == crate::search::Kind::Track).cloned() else { continue };
-        let artists: Vec<_> = r.links.iter().filter(|l| l.0 == crate::search::Kind::Artist).map(|l| l.2.clone()).collect();
+        use crate::search::Kind;
+        let artists = r.links.iter().filter(|l| l.0 == Kind::Artist)
+            .map(|l| l.2.as_str()).collect::<Vec<_>>().join(", ");
+        let (id, title) = if let Some((_, id, title)) = r.links.iter().find(|l| l.0 == Kind::Track) {
+            (id.clone(), title.clone())
+        } else {
+            let album = r.links.iter().find(|l| l.0 == Kind::Album).map(|l| l.1.as_str()).unwrap_or("");
+            let label = r.play.as_ref().map(name).unwrap_or_else(|| {
+                // A currently playing song may show Pause. Display it but do not press Pause.
+                let mut nodes = Vec::new();
+                walk(&row, &mut nodes);
+                nodes.iter().filter(|el| kind(el) == UIA_ButtonControlTypeId)
+                    .map(name).find(|n| n.starts_with("Pause ")).unwrap_or_default()
+            });
+            let Some(track) = local_track(&label, &artists, album, &name(&row)) else { continue };
+            track
+        };
         if out.iter().any(|e: &Entry| e.id == id) { continue; }
-        out.push(Entry { kind: "track", id, name: title, sub: artists.join(", "), play: r.play, open: None });
+        out.push(Entry { kind: "track", id, name: title, sub: artists, play: r.play, open: None });
     }
     out
 }
@@ -293,12 +340,15 @@ fn merge(shelf: &mut Shelf, rows: Vec<Entry>) -> usize {
 }
 
 fn open_liked(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
-    let (_, rows) = library(s);
-    let row = rows.into_iter().find(|r| r.kind == "collection");
+    let already = liked_grid(s, "Liked Songs");
+    let clicked_button = already.is_none() && liked_button(s);
+    let row = if already.is_some() || clicked_button { None } else {
+        library(s).1.into_iter().find(|r| r.kind == "collection")
+    };
     let title = row.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Liked Songs".into());
-    let mut grid = liked_grid(s, &title);
+    let mut grid = already.or_else(|| liked_grid(s, &title));
     if grid.is_none() {
-        let clicked = match &row {
+        let clicked = clicked_button || match &row {
             Some(r) => invoke_up(s, &r.el),
             None => {
                 // Older layouts link to it from the sidebar instead.
@@ -308,7 +358,9 @@ fn open_liked(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
                     .is_some_and(|l| invoke(&l))
             }
         };
-        if !clicked { return Err("Couldn't find Liked Songs in Spotify's library."); }
+        if !clicked && !crate::native::open_spotify("liked") {
+            return Err("Open Liked Songs in Spotify Desktop, then try again.");
+        }
         let end = Instant::now() + Duration::from_secs(4);
         while grid.is_none() && Instant::now() < end {
             guard.restore();
@@ -320,10 +372,11 @@ fn open_liked(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
     // Start from the top, whatever Spotify was scrolled to.
     if page(s, &grid, 0, None) { std::thread::sleep(Duration::from_millis(250)); }
     let mut shelf = Shelf { view: View::Liked, title, items: Vec::new(), done: false, anchor: Some(grid.clone()) };
-    let end = Instant::now() + Duration::from_millis(1500);
+    let end = Instant::now() + Duration::from_secs(3);
     loop {
         guard.restore();
-        let rows = liked_rows(s, &grid);
+        if let Some(fresh) = liked_grid(s, &shelf.title) { shelf.anchor = Some(fresh); }
+        let rows = liked_rows(s, shelf.anchor.as_ref().unwrap_or(&grid));
         if !rows.is_empty() || Instant::now() >= end { merge(&mut shelf, rows); break; }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -446,7 +499,7 @@ pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, proxy: &Proxy) ->
             }
         }
         Want::Open(View::Liked) => match open_liked(s, &guard) {
-            Ok(fresh) if fresh.items.is_empty() => failure(label, "No liked songs yet."),
+            Ok(fresh) if fresh.items.is_empty() => failure(label, "Liked Songs opened, but Waves couldn't read any tracks. Reload the list."),
             Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
             Err(text) => failure(label, text),
         },
@@ -503,7 +556,7 @@ fn more(s: &Spotify, guard: &Focus, open: &mut Shelf) -> serde_json::Value {
 pub fn pick(s: Option<&Spotify>, shelf: Option<&mut Shelf>, i: usize, id: &str, proxy: &Proxy) -> (bool, Option<String>) {
     let Some(open) = shelf else { return (false, None) };
     let Some(entry) = open.items.get(i).filter(|e| e.id == id) else { return (false, None) };
-    let uri = matches!(entry.kind, "track" | "artist" | "album" | "playlist").then(|| format!("{}:{}", entry.kind, entry.id));
+    let uri = (matches!(entry.kind, "track" | "artist" | "album" | "playlist") && safe_id(&entry.id, false)).then(|| format!("{}:{}", entry.kind, entry.id));
     let Some(s) = s else { return (false, uri) };
     if usable(s).is_err() { return (false, uri); }
     let guard = Focus::new(s.pid, proxy);
@@ -583,4 +636,27 @@ fn shelf_links_and_uris() {
     assert_eq!(uri("spotify:user:jose:folder:abc"), None);
     assert_eq!(owner("Playlist • Jose"), "Jose");
     assert_eq!(owner("Jose"), "Jose");
+}
+
+#[test]
+fn liked_navigation_avoids_play_and_like_buttons() {
+    assert!(liked_navigation("Liked Songs Pinned Playlist • Listener"));
+    assert!(liked_navigation("Liked Songs Playlist • Listener"));
+    assert!(!liked_navigation("Play Liked Songs"));
+    assert!(!liked_navigation("Add to Liked Songs"));
+    assert!(!liked_navigation("Liked Songs Mix Playlist • Listener"));
+    assert_eq!(uri("spotify:collection:albums"), None);
+}
+
+#[test]
+fn liked_track_without_href() {
+    let parse = |label: &str, row: &str| local_track(label, "A, B", "album", row);
+    let (id, title) = parse("Play Stand by Me by A, B", "12 Play Stand by Me").unwrap();
+    assert_eq!(title, "Stand by Me");
+    assert!(!safe_id(&id, false));
+    assert_eq!(parse("Pause Stand by Me by A, B", "12 Pause").unwrap().0, id);
+    assert_ne!(parse("Play Stand by Me by A, B", "13 Play").unwrap().0, id);
+    assert_ne!(parse("Play Another by A, B", "12 Play").unwrap().0, id);
+    assert!(parse("Add to playlist", "12").is_none());
+    assert!(parse("Play", "").is_none());
 }
