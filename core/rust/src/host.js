@@ -1214,6 +1214,33 @@
   motion.addEventListener('change', reportMotion)
   get('#smooth').addEventListener('input', reportMotion)
   reportMotion()
+
+  // Moving to the next lyric line: the browser's own smooth scroll is a quick
+  // ~200 ms swipe that the eye can't follow. Glide instead, easing in and out over
+  // about half a second, so the reader's eye travels with the line. A wheel or drag
+  // stops the glide at once; reduced motion keeps the instant jump.
+  const scrollLyrics = lyrics.scrollTo.bind(lyrics)
+  let glide = 0
+  const stopGlide = () => cancelAnimationFrame(glide)
+  lyrics.scrollTo = (options, y) => {
+    stopGlide()
+    if (typeof options !== 'object' || options.behavior !== 'smooth' || reduced()) return scrollLyrics(options, y)
+    const from = lyrics.scrollTop
+    const to = Math.max(0, Math.min(options.top ?? from, lyrics.scrollHeight - lyrics.clientHeight))
+    const distance = to - from
+    if (Math.abs(distance) < 1) return
+    const duration = Math.min(900, 420 + Math.abs(distance) * 2.5)
+    const begun = performance.now()
+    const ease = t => t < 0.5 ? 4*t*t*t : 1 - (2 - 2*t)**3 / 2
+    const step = now => {
+      const t = Math.min(1, (now - begun) / duration)
+      lyrics.scrollTop = from + distance * ease(t)
+      if (t < 1) glide = requestAnimationFrame(step)
+    }
+    glide = requestAnimationFrame(step)
+  }
+  lyrics.addEventListener('wheel', stopGlide, {passive: true})
+  lyrics.addEventListener('pointerdown', stopGlide)
   // In the banner, text that does not fit runs past like a news ticker instead: a second copy
   // follows the first, so the loop never shows a gap.
   const TICKER_GAP = 40
