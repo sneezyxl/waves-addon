@@ -357,10 +357,6 @@ fn path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Waves").join("dock.json"))
 }
 
-fn round4(f: f64) -> f64 {
-    (f * 10000.).round() / 10000.
-}
-
 /// How an axis is written to dock.json and spots.json. A plain number is the older `Free`
 /// form; `{"from":"end","gap":0.04}` is a pinned gap.
 pub fn axis_json(a: Axis) -> serde_json::Value {
@@ -368,8 +364,8 @@ pub fn axis_json(a: Axis) -> serde_json::Value {
         Axis::Start => "start".into(),
         Axis::Center => "center".into(),
         Axis::End => "end".into(),
-        Axis::Free(f) => round4(f).into(),
-        Axis::Gap { end, frac } => serde_json::json!({ "from": if end { "end" } else { "start" }, "gap": round4(frac) }),
+        Axis::Free(f) => f.into(),
+        Axis::Gap { end, frac } => serde_json::json!({ "from": if end { "end" } else { "start" }, "gap": frac }),
     }
 }
 
@@ -541,6 +537,17 @@ mod tests {
         assert_eq!(d.grows(), "s");
         d.preview = Some(Sides { right: true, bottom: true, ..Sides::default() });
         assert_eq!(d.grows(), "nw");
+    }
+
+    #[test]
+    fn wide_desktop_round_trip_keeps_the_same_pixel() {
+        let width = 15360;
+        for end in [true, false] {
+            let axis = Axis::Gap { end, frac: 50. / width as f64 };
+            let saved = axis_json(axis).to_string();
+            let loaded = axis_parse(&serde_json::from_str(&saved).unwrap()).unwrap();
+            assert_eq!(place(loaded, 400, 0, width), place(axis, 400, 0, width));
+        }
     }
 
     #[test]

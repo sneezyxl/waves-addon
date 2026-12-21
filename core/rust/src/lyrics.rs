@@ -101,32 +101,63 @@ fn scalar(raw: &str) -> String {
 fn parse_lyricsfile(file: &str) -> Vec<Value> {
     let mut rows: Vec<Value> = vec![];
     let mut inside = false;
+    let mut line_col = None;
+    let mut in_words = false;
+    let mut word_col = None;
     for line in file.lines().take(20_000) {
         let indent = line.len() - line.trim_start().len();
         let body = line.trim();
-        if indent == 0 && !body.starts_with('-') {
+        if body.is_empty() || body.starts_with('#') { continue; }
+        let item = body == "-" || body.starts_with("- ");
+        if indent == 0 && !item {
             inside = body == "lines:";
+            line_col = None;
+            in_words = false;
+            word_col = None;
             continue;
         }
-        if !inside || body.is_empty() { continue; }
-        let (item, body) = match body.strip_prefix("- ") { Some(rest) => (true, rest), None => (false, body) };
-        let Some((key, value)) = body.split_once(':') else { continue };
-        let value = scalar(value);
-        let depth = indent + if item { 2 } else { 0 };
-        match (depth, key) {
-            (2, "text") if item => {
-                if rows.len() >= 2048 { break; }
-                rows.push(json!({"text": value.trim(), "parts": []}));
+        if !inside { continue; }
+        // Both sequences may start flush with their key or indented under it.
+        // A dash at the line column always starts a sibling, even after words:.
+        if item && *line_col.get_or_insert(indent) == indent {
+            if rows.len() >= 2048 { break; }
+            rows.push(json!({"parts":[]}));
+            in_words = false;
+            word_col = None;
+        }
+        let Some(col) = line_col else { continue };
+        let Some(row) = rows.last_mut() else { continue };
+        let field = if item { body[1..].trim_start() } else { body };
+        let (key, raw) = field.split_once(':').unwrap_or(("", ""));
+        let is_line = if item { indent == col } else { indent == col + 2 };
+        let target = if is_line {
+            in_words = key == "words" && raw.trim().is_empty();
+            word_col = None;
+            row
+        } else {
+            if !in_words || indent < col + 2 { continue; }
+            let Some(parts) = row["parts"].as_array_mut() else { continue };
+            if item {
+                if *word_col.get_or_insert(indent) != indent { continue; }
+                if parts.len() >= 256 {
+                    parts.clear();
+                    in_words = false;
+                    continue;
+                }
+                parts.push(json!({}));
+            } else if word_col != indent.checked_sub(2) { continue; }
+            let Some(part) = parts.last_mut() else { continue };
+            part
+        };
+        match key {
+            "text" => {
+                let value = scalar(raw);
+                target["text"] = if is_line { json!(value.trim()) } else { json!(value) };
             }
-            (2, "start_ms") | (2, "end_ms") => if let (Some(row), Ok(ms)) = (rows.last_mut(), value.parse::<u64>()) {
-                row[if key == "start_ms" { "startMs" } else { "endMs" }] = json!(ms);
-            },
-            (4, "text") if item => if let Some(parts) = rows.last_mut().and_then(|r| r["parts"].as_array_mut()) {
-                if parts.len() < 256 { parts.push(json!({"text": value})); }
-            },
-            (4, "start_ms") => if let (Some(part), Ok(ms)) = (rows.last_mut().and_then(|r| r["parts"].as_array_mut()).and_then(|p| p.last_mut()), value.parse::<u64>()) {
-                part["startMs"] = json!(ms);
-            },
+            "start_ms" => target["startMs"] = json!(scalar(raw).parse::<u64>().ok()),
+            "end_ms" if is_line => {
+                if let Ok(ms) = scalar(raw).parse::<u64>() { target["endMs"] = json!(ms); }
+            }
             _ => {}
         }
     }
@@ -146,9 +177,12 @@ fn parse_lyricsfile(file: &str) -> Vec<Value> {
         let next = rows.get(i + 1).and_then(|r| r["startMs"].as_u64()).filter(|&ms| ms > start);
         let end = rows[i]["endMs"].as_u64().into_iter().chain(next).min().unwrap_or(u64::MAX);
         let valid = rows[i]["parts"].as_array().is_some_and(|parts| {
+            // Match the player's whitespace tokens before ranking a word-synced result.
+            let mut tokens = rows[i]["text"].as_str().unwrap().split_whitespace();
             !parts.is_empty() && parts.iter().all(|word| {
+                word["text"].as_str().zip(tokens.next()).is_some_and(|(t, token)| t.trim().to_lowercase() == token.to_lowercase()) &&
                 word["startMs"].as_u64().is_some_and(|ms| (start..end).contains(&ms))
-            }) && parts.windows(2).all(|w| w[0]["startMs"].as_u64() <= w[1]["startMs"].as_u64())
+            }) && tokens.next().is_none() && parts.windows(2).all(|w| w[0]["startMs"].as_u64() < w[1]["startMs"].as_u64())
         });
         if !valid {
             if let Some(row) = rows[i].as_object_mut() { row.remove("parts"); }
@@ -161,7 +195,9 @@ fn parse_lyricsfile(file: &str) -> Vec<Value> {
 fn rows_of(item: &Value) -> Vec<Value> {
     if item["hasWordSync"] == true {
         let rows = parse_lyricsfile(item["lyricsfile"].as_str().unwrap_or(""));
-        if !rows.is_empty() { return rows; }
+        if word_timed(&rows) { return rows; }
+        let synced = parse(item["syncedLyrics"].as_str().unwrap_or(""));
+        return if synced.len() > rows.len() { synced } else { rows };
     }
     parse(item["syncedLyrics"].as_str().unwrap_or(""))
 }
@@ -262,18 +298,18 @@ fn lookup(path: &str, mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<(V
     for item in results.as_array().into_iter().flatten().take(20) {
         let Some(duration) = item["duration"].as_f64() else { continue };
         let delta = (duration - seconds).abs();
-        let timed = item["hasWordSync"] == true;
-        // Word timing beats a closer duration; otherwise the closest wins.
-        if delta > 2.0 || (words && !timed) || (words == timed && delta >= distance) ||
-            normalized(item["trackName"].as_str().unwrap_or("")) != title ||
+        if delta > 2.0 || normalized(item["trackName"].as_str().unwrap_or("")) != title ||
             normalized(item["artistName"].as_str().unwrap_or("")) != artist { continue; }
         if matches!(reason, Outcome::Missing | Outcome::Mismatch) {
             reason = unavailable(item);
         }
         if item["instrumental"] == true { continue; }
         let lines = rows_of(item);
-        if !lines.is_empty() && (word_timed(&lines) || !words) {
-            words = word_timed(&lines);
+        // A sync flag alone cannot upgrade a result with unusable words.
+        let timed = word_timed(&lines);
+        let better = if timed == words { delta < distance } else { timed };
+        if !lines.is_empty() && better {
+            words = timed;
             best = lines;
             distance = delta;
         }
@@ -528,4 +564,48 @@ fn bad_word_bounds_keep_the_line_and_its_track() {
     }
     let missing_end = WORD_FILE.replace("  end_ms: 15711\n", "").replace("14319", "27880");
     assert!(parse_lyricsfile(&missing_end)[0].get("parts").is_none());
+}
+
+#[test]
+fn nested_sequences_respect_scope_and_field_order() {
+    for pad in ["", "  "] {
+        for extra in ["", "  "] {
+            let file = format!("lines:
+{pad}- start_ms: 10
+{pad}  text: one two
+{pad}  words:
+{pad}  {extra}- start_ms: 12
+{pad}  {extra}  text: 'one '
+{pad}  {extra}- text: two
+{pad}  {extra}  start_ms: 20
+{pad}  end_ms: 30
+{pad}- text: next
+{pad}  start_ms: 40
+{pad}  metadata:
+{pad}  - text: ignored
+{pad}    start_ms: 41");
+            let rows = parse_lyricsfile(&file);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["parts"], json!([{"text":"one ","startMs":12},{"text":"two","startMs":20}]));
+            assert_eq!(rows[0]["endMs"], 30);
+            assert!(rows[1].get("parts").is_none());
+        }
+    }
+}
+
+#[test]
+fn broken_parts_do_not_replace_a_closer_recording() {
+    let path = "/api/get?track_name=Song&artist_name=Band&duration=200";
+    let close = json!({"trackName":"Song","artistName":"Band","duration":200,"syncedLyrics":"[00:01.00]close"});
+    let far = json!({"trackName":"Song","artistName":"Band","duration":201,"syncedLyrics":"[00:01.00]far","hasWordSync":true});
+    for results in [json!([close,far]), json!([far,close])] {
+        let (rows, _) = lookup(path, |url| Some(if url == path { Value::Null } else { results.clone() })).unwrap();
+        assert_eq!(rows[0]["text"], "close");
+    }
+    assert!(parse_lyricsfile(&WORD_FILE.replace("  - text: Yeah", "  - text: wrong"))[0].get("parts").is_none());
+    let broken = WORD_FILE.replace("28308", "27919").replace("  - text: Yeah", "  - color: blue");
+    assert!(!word_timed(&parse_lyricsfile(&broken)));
+    let rows = rows_of(&json!({"hasWordSync":true,"lyricsfile":broken,
+        "syncedLyrics":"[00:01.00]one\n[00:02.00]two\n[00:03.00]three"}));
+    assert_eq!(rows.len(), 3);
 }

@@ -178,9 +178,19 @@
       document.documentElement.style.setProperty('--lyrics-extra', next + 'px')
     }
   }
-  const observer = new ResizeObserver(measure)
+  // The WebView can report the same resize through both event sources.
+  // Explicit measurements on release and mode changes stay synchronous.
+  let pendingMeasure = 0
+  function queueMeasure() {
+    if (pendingMeasure) return
+    pendingMeasure = requestAnimationFrame(() => {
+      pendingMeasure = 0
+      measure()
+    })
+  }
+  const observer = new ResizeObserver(queueMeasure)
   for (const el of [waiting, document.querySelector('#player'), appearance]) observer.observe(el)
-  addEventListener('resize', measure)
+  addEventListener('resize', queueMeasure)
 
   // The page covers the whole window, so Windows never sees the pointer on its border.
   // Edge zones hand resizing to core, which runs the native sizing loop.
@@ -563,7 +573,7 @@
       const row = span.parentElement
       if (span.tagName !== 'SPAN' || !row?.matches('p')) continue
       const fill = parseFloat(span.style.getPropertyValue('--fill'))
-      const key = [...lyrics.children].indexOf(row) + ':' + [...row.children].indexOf(span)
+      const key = Array.prototype.indexOf.call(lyrics.children,row) + ':' + Array.prototype.indexOf.call(row.children,span)
       if (key.startsWith('-1:') || key.endsWith(':-1')) continue
       const w = bench.words[key] ??= {text: span.textContent}
       if (fill > 0 && w.litMs === undefined) w.litMs = t
@@ -578,7 +588,7 @@
   function mark(songMs) {
     if (!bench) return
     const row = lyrics.querySelector('p[aria-current]')
-    bench.taps.push([Math.round(songMs), row ? [...lyrics.children].indexOf(row) : -1])
+    bench.taps.push([Math.round(songMs), row ? Array.prototype.indexOf.call(lyrics.children,row) : -1])
     benchLabel(`Recording · ${bench.taps.length} taps · press here to stop and save`)
     lyrics.classList.remove('tapped')
     void lyrics.offsetWidth
@@ -1008,7 +1018,7 @@
     const row = e.target.closest?.('#lyrics > p')
     // While a benchmark records, clicks are taps, not seeks.
     if (bench || !row || panel.hidden || getSelection()?.toString()) return
-    const line = displayed[[...lyrics.children].indexOf(row)]
+    const line = displayed[Array.prototype.indexOf.call(lyrics.children,row)]
     if (!Number.isFinite(line?.startMs) || !current || line.startMs >= current.durationMs - 1000) return
     send(JSON.stringify({type:'player_seek',payload:{positionMs:Math.max(0, Math.round(line.startMs))}}))
   })
@@ -1070,7 +1080,11 @@
     // Preserve its phrasing on the first pass, compressing open lines only.
     const split = !Array.isArray(original)
     let offsets = p.cues, ends = offsets.slice(1)
-    if (split && (p.source === 'pace' || p.source === 'estimated')) {
+    if (split && (p.source === 'pace' || p.source === 'estimated') &&
+        Array.isArray(original?.starts) && Array.isArray(original.ends) &&
+        original.starts.length === words.length && original.ends.length === words.length &&
+        original.starts.every((t,j) => Number.isFinite(t) && t >= 0 &&
+          Number.isFinite(original.ends[j]) && original.ends[j] > t && (!j || t >= original.ends[j-1]))) {
       const scale = Math.min(1, offsets.at(-1) / Math.max(1,original.ends.at(-1)))
       const rescale = t => Math.round(t*scale)
       ends = original.ends.map(rescale)
@@ -1085,6 +1099,12 @@
       const squeeze = t => Math.round(late + t*(last-late)/last)
       offsets = offsets.map(squeeze)
       ends = ends.map(squeeze)
+    }
+    if (p.source !== 'provided') {
+      offsets = WavesTiming.fit(offsets,words.length,p.cues.at(-1)) ?? p.cues
+      ends = split ? offsets.slice(1).map((next,j) =>
+        Number.isSafeInteger(ends[j]) ? Math.max(offsets[j]+1,Math.min(next,ends[j])) : next
+      ) : offsets.slice(1)
     }
     activeSchedule = {at:Math.round(songNow()), line:i, startMs:line.startMs, span,
       source:p.source, offsets, ends, late}
