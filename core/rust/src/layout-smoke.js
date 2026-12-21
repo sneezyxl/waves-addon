@@ -83,6 +83,7 @@
   get('#liked').click()
   populate('liked')
   if (!await fits(['#results','#liked','#lists'])) return fail('shelf-fit')
+  if (!get('#moveGrip')?.getBoundingClientRect().width || get('#results').getBoundingClientRect().bottom > innerHeight + 1) return fail('library-bounds')
   get('#results').scrollTop = 90
   const offset = get('#results').scrollTop
   get('#speaker').click()

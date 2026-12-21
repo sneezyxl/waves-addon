@@ -645,14 +645,17 @@ fn main() {
                 s if s.starts_with("resize:") => {
                     if let Some(edge) = size::edge(&s[7..]) {
                         let side = matches!(&s[7..], "e" | "w");
-                        if app.window.drag_resize_window(edge).is_ok() { app.layout.start(side); }
+                        app.layout.start(side);
+                        if app.window.drag_resize_window(edge).is_err() { app.layout.sizing = false; }
                     }
                 }
                 s if s.starts_with("height:") => {
-                    // Private page measurement: height:<css px>:<grow>[:art]
+                    // Private page measurement: height:<css px>:<0 fixed | 1 lyrics | 2 library>[:art]
                     let mut parts = s[7..].split(':');
                     if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
-                        let grow = parts.next() == Some("1");
+                        let pane = parts.next();
+                        let grow = pane == Some("1");
+                        let library = pane == Some("2");
                         let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
                         // Animate pane expansion only. Direct manipulation follows
                         // the pointer, and screen corrections take effect immediately.
@@ -664,9 +667,10 @@ fn main() {
                             // Going idle or waking springs; the person's own tile switch is instant.
                             if idle_change && calm { app.layout.spring_from(&app.window); }
                             else { app.layout.spring = None; }
-                        } else if app.layout.grow != grow && calm {
+                        } else if (app.layout.grow != grow || app.layout.library != library) && calm {
                             app.layout.spring_from(&app.window);
                         }
+                        app.layout.library = library;
                         app.layout.fit(height, grow, zoom);
                         app.fit_screen();
                     }

@@ -101,7 +101,9 @@
   // The lyrics pane absorbs any height the person adds by resizing, so measure it at its
   // base height and tell core whether there is a pane that can grow.
   const lyricsPane = document.querySelector('#lyrics')
-  let lastLayout = '', extra = 0
+  let lastLayout = '', extra = 0, libraryExtra = 0
+  const playerBox = document.querySelector('#player')
+  const seekBar = document.querySelector('#player > input')
   // The player's shape follows the window width (see host.css). A banner is one line tall.
   const shapeFor = width => width >= 720 ? 'banner' : width >= 520 ? 'wide' : width < 360 ? 'compact' : 'card'
   // idle: core's automatic artwork tile (see "Idle and hover" below), separate from the
@@ -113,20 +115,23 @@
     if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
     const banner = shape === 'banner' && !panel.hidden
     const card = panel.hidden ? waiting : panel
-    const content = panel.hidden ? document.querySelector('#quitWaiting') : document.querySelector('#player')
-    const grow = shape !== 'art' && !banner && !panel.hidden && !lyricsPane.hidden && appearance.hidden
-    // Lowest edge of the player, including parts placed outside its box (the banner's
-    // timeline), so nothing hangs past the bottom of the window. Scrolling lists stay inside.
+    const content = panel.hidden ? document.querySelector('#quitWaiting') : playerBox
+    const flexible = shape !== 'art' && !banner && !panel.hidden && appearance.hidden
+    const browsing = flexible && !library.hidden
+    const grow = flexible && !browsing && !lyricsPane.hidden
+    // Only the banner timeline extends beyond the flow box. Never walk
+    // hundreds of result and lyric nodes on every resize frame.
     let lowest = content.getBoundingClientRect().bottom
-    if (!panel.hidden) for (const el of content.querySelectorAll('*')) {
-      if (getComputedStyle(el).position !== 'absolute' || el.closest('#lyrics')) continue
-      const r = el.getBoundingClientRect()
-      if (r.height && r.bottom > lowest) lowest = r.bottom
-    }
+    if (banner) lowest = Math.max(lowest, seekBar.getBoundingClientRect().bottom)
     const bottom = lowest - card.getBoundingClientRect().top
-    const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (grow ? extra : 0)))
+    const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (browsing ? libraryExtra : grow ? extra : 0)))
     fitLyrics(grow, height)
-    const layout = shape === 'art' ? '88:0:art' : height + ':' + (grow ? 1 : 0)
+    const next = browsing ? Math.max(-80, Math.floor(innerHeight - height)) : 0
+    if (next !== libraryExtra) {
+      libraryExtra = next
+      document.documentElement.style.setProperty('--library-extra', next + 'px')
+    }
+    const layout = shape === 'art' ? '88:0:art' : height + ':' + (browsing ? 2 : grow ? 1 : 0)
     if (layout !== lastLayout) {
       lastLayout = layout
       send('height:' + layout)
@@ -150,14 +155,26 @@
   // Edge zones hand resizing to core, which runs the native sizing loop.
   // Corners use the whole 20 px rounded curve, since the window region cuts off a thin strip there.
   // Top and bottom work while the player shows: dragging taller opens lyrics to fill the room.
-  const EDGE = 6, CORNER = 22
+  const EDGE = 10, CORNER = 24
+  const grip = document.createElement('div')
+  grip.id = 'moveGrip'
+  grip.title = 'Drag to move Waves · Hold Alt to avoid snapping'
+  panel.append(grip)
+  for (const side of ['w','e','s','n']) {
+    const handle = document.createElement('div')
+    handle.className = 'sizeGrip'
+    handle.dataset.side = side
+    handle.title = side === 'w' || side === 'e' ? 'Drag to change width' : 'Drag to resize the library or lyrics'
+    panel.append(handle)
+  }
   let resizing = false
   // Edges docked against the screen (compass letters from setDock) can't be grabbed.
   let flush = ''
   function edgeAt(x, y) {
     if (artworkOnly || idle) return ''
+    if (y < 16 && Math.abs(x - innerWidth / 2) < 32) return ''
     const banner = document.documentElement.dataset.layout === 'banner'
-    const tall = !panel.hidden && appearance.hidden && !banner
+    const tall = !panel.hidden && appearance.hidden && !banner && sound.hidden
     const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
     const corner = tall && dx < CORNER && dy < CORNER
     const v = !tall ? '' : (y < EDGE || corner && y < CORNER) ? 'n' :
@@ -173,11 +190,13 @@
       if (!lyricsPane.hidden && extra <= CLOSE_EXTRA) document.querySelector('#expand').click()
     }
     const edge = event.buttons ? '' : edgeAt(event.clientX, event.clientY)
+    if (edge && document.documentElement.dataset.edge === edge) return
     if (edge) document.documentElement.dataset.edge = edge
     else delete document.documentElement.dataset.edge
   })
   document.addEventListener('mouseleave', () => { delete document.documentElement.dataset.edge })
   document.addEventListener('mousedown', event => {
+    if (event.target.closest('button,input,select,textarea,#moveGrip')) return
     const edge = event.button === 0 && edgeAt(event.clientX, event.clientY)
     if (!edge) return
     event.preventDefault()
@@ -186,8 +205,9 @@
     send('resize:' + edge)
   }, true)
   document.addEventListener('mousedown', event => {
-    if (event.button === 0 && event.target.closest('header,#waiting') &&
-        !event.target.closest('button,input,header img,#placeholder')) send('drag')
+    if (event.button !== 0 || event.target.closest('button,input,select,textarea,label,a,header img,#placeholder')) return
+    if (event.target.closest('header,#waiting,#moveGrip,footer') ||
+        event.target.matches('main,#player,nav,.actions,.tools')) send('drag')
   })
   const get = selector => document.querySelector(selector)
   const expand = get('#expand'), lyrics = get('#lyrics')
@@ -666,6 +686,10 @@
   function nearEnd() {
     return results.scrollTop + results.clientHeight >= results.scrollHeight - 96
   }
+  // A taller viewport can reveal the end without generating a scroll event.
+  new ResizeObserver(() => {
+    if (!library.hidden && shelf && results.clientHeight && nearEnd()) loadMore()
+  }).observe(results)
   results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
   window.shelfItems = r => {
     if ((library.hidden && !resumeLibrary) || !shelf || r.view !== shelf.view) return
@@ -941,7 +965,7 @@
   })
   // Called by core when the person drags the window taller while lyrics are closed.
   window.growLyrics = () => {
-    if (lyrics.hidden && !panel.hidden && appearance.hidden && current) expand.click()
+    if (lyrics.hidden && !panel.hidden && appearance.hidden && library.hidden && sound.hidden && current) expand.click()
   }
   // Called by the host after the page is rebuilt (hide and restore, reconnect).
   window.resumeLyrics = consent => {
@@ -1220,6 +1244,7 @@
     root.dataset.dock = kind
     if (root.dataset.grow !== grow) root.dataset.grow = grow
     flush = sides
+    root.dataset.flush = sides
     // The settle pulse grows out of the corner or edge Waves is docked to.
     const x = sides.includes('w') ? 'left' : sides.includes('e') ? 'right' : 'center'
     const y = sides.includes('n') ? 'top' : sides.includes('s') ? 'bottom' : 'center'
