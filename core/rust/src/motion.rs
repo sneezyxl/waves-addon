@@ -14,9 +14,9 @@ pub struct Spring {
 
 /// Gliding into a dock or an app's spot: quick, a hint of give, about 0.15 s for a short
 /// slide and 0.3 s across a screen.
-pub const DOCK: Spring = Spring { omega: 30., zeta: 0.8 };
+pub const DOCK: Spring = Spring { omega: 29., zeta: 0.90 };
 /// Opening or closing a panel: softer, with a little elastic stretch past the new size.
-pub const RESIZE: Spring = Spring { omega: 24., zeta: 0.68 };
+pub const RESIZE: Spring = Spring { omega: 26., zeta: 0.84 };
 /// No motion runs longer than this, whatever the distance or speed.
 pub const LONGEST: f64 = 0.6;
 /// How far ahead a throw is projected to pick its slot, in seconds of release speed.
@@ -44,6 +44,8 @@ impl Spring {
     /// Seconds until the motion stays within half a pixel of the target, at most LONGEST.
     pub fn settle_time(&self, a: f64, v: f64) -> f64 {
         let (c, s) = self.terms(a, v);
+        // With no initial speed the starting displacement is the largest excursion.
+        if v == 0. && a.abs() <= 0.5 { return 0.; }
         let amp = c.hypot(s);
         if amp <= 0.5 {
             return 0.;
@@ -138,6 +140,27 @@ pub fn projected(now: Rect, velocity: (f64, f64)) -> Rect {
     Rect { left: now.left + dx, top: now.top + dy, right: now.right + dx, bottom: now.bottom + dy }
 }
 
+/// Magnetism is perpendicular to each edge. Never project the free axis
+/// along a dock. Only a deliberate flick can reach beyond the preview.
+pub fn landing(now: Rect, work: Rect, reach: i32, velocity: (f64, f64)) -> (Rect, (f64, f64)) {
+    let ahead = projected(now, velocity);
+    let axis = |pos: i32, projected: i32, low: i32, high: i32, speed: f64| {
+        let fast = speed.abs() >= 22. * reach as f64;
+        if fast && speed < 0. && projected <= low + reach { low }
+        else if fast && speed > 0. && projected >= high - reach { high }
+        else { pos }
+    };
+    let x = axis(now.left, ahead.left, work.left, work.right - now.width(), velocity.0);
+    let y = axis(now.top, ahead.top, work.top, work.bottom - now.height(), velocity.1);
+    let slot = crate::dock::snap(Rect { left: x, top: y, right: x + now.width(), bottom: y + now.height() }, work, reach);
+    // Do not carry a throw away from the target or overshoot short corrections.
+    let carry = |dist: i32, speed: f64| {
+        let d = dist as f64;
+        if d * speed > 0. { speed.signum() * speed.abs().min(d.abs() * DOCK.omega) } else { 0. }
+    };
+    (slot, (carry(slot.left - now.left, velocity.0), carry(slot.top - now.top, velocity.1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +222,16 @@ mod tests {
         let mid = m.at(m.end / 3.);
         assert!(mid.left < from.left && mid.left >= -1280);
         assert_eq!(m.at(m.end), to);
+    }
+
+    #[test]
+    fn magnetic_drop_preserves_the_free_axis() {
+        assert_eq!(landing(at(500, 12), WORK, 28, (3000., 0.)), (at(500, 0), (0., 0.)));
+        assert_eq!(landing(at(40, 300), WORK, 28, (-400., 0.)).0, at(40, 300));
+        assert_eq!(landing(at(150, 300), WORK, 28, (-2000., 0.)).0, at(0, 300));
+        assert_eq!(landing(at(150, 130), WORK, 28, (-2000., -1800.)).0, at(0, 0));
+        assert_eq!(landing(at(1, 300), WORK, 28, (-3000., 0.)).1, (-29., 0.));
+        assert_eq!(landing(at(780, 10), WORK, 28, (0., 0.)).0, at(765, 0));
     }
 
     #[test]

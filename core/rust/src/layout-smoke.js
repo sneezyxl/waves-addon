@@ -88,7 +88,8 @@
   const offset = get('#results').scrollTop
   get('#speaker').click()
   if (!await fits(['#volume'])) return fail('shelf-volume')
-  get('#speaker').click()
+  get('#volume').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',altKey:true,bubbles:true,cancelable:true}))
+  if (!get('#save').title.startsWith('Back')) return fail('back-to-library')
   if (!await fits(['#results']) || !offset || Math.abs(get('#results').scrollTop-offset)>1 ||
       get('#liked').getAttribute('aria-pressed') !== 'true') return fail('shelf-scroll')
   get('#lists').click()
