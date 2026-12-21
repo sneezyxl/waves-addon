@@ -16,10 +16,8 @@ pub const MAX_WIDTH: f64 = 3840.;
 const DEFAULT_WIDTH: f64 = 390.;
 // Most height, in CSS px, that resizing can add to the lyrics pane.
 pub const MAX_EXTRA: f64 = 480.;
-// The lyrics pane (176 px) can shrink to about 60 px. host.js closes it at -100.
+// The lyrics pane (176 px) can shrink to about 60 px.
 pub const MIN_EXTRA: f64 = -116.;
-// Dragging this much taller with lyrics closed opens them.
-const OPEN_LYRICS: f64 = 60.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chosen {
@@ -67,10 +65,6 @@ pub fn edge(name: &str) -> Option<ResizeDirection> {
         "s" => ResizeDirection::South,
         "e" => ResizeDirection::East,
         "w" => ResizeDirection::West,
-        "ne" => ResizeDirection::NorthEast,
-        "nw" => ResizeDirection::NorthWest,
-        "se" => ResizeDirection::SouthEast,
-        "sw" => ResizeDirection::SouthWest,
         _ => return None,
     })
 }
@@ -82,7 +76,7 @@ pub struct Layout {
     pub grow: bool,
     // The library has its own session height. Browsing must never change lyric preferences.
     pub library: bool,
-    library_extra: f64,
+    library_height: Option<f64>,
     pub artwork_only: bool,
     // Start size (physical width, height) and time of a panel or idle spring.
     pub spring: Option<((i32, i32), Instant)>,
@@ -92,8 +86,6 @@ pub struct Layout {
     pub sizing: bool,
     // The drag holds the left or right edge only.
     side: bool,
-    // Lyrics were already requested during this drag.
-    asked: bool,
     pub save_at: Option<Instant>,
 }
 
@@ -103,7 +95,7 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, library: false, library_extra: 0., artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, library: false, library_height: None, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
@@ -122,20 +114,27 @@ impl Layout {
     }
 
     fn height(&self) -> f64 {
-        self.natural + if self.library { self.library_extra } else if self.grow { self.chosen.extra } else { 0. }
+        if self.library {
+            let (lo, hi) = self.limits();
+            return self.library_height.unwrap_or(self.natural).clamp(self.natural + lo, self.natural + hi);
+        }
+        self.natural + if self.grow { self.chosen.extra } else { 0. }
     }
 
     fn limits(&self) -> (f64, f64) {
         if self.library { (-80., 3840.) }
         else if self.grow { (MIN_EXTRA, MAX_EXTRA) }
-        else { (0., MAX_EXTRA) }
+        else { (0., 0.) }
     }
 
     pub fn start(&mut self, side: bool) {
+        // Keep a width drag from shrinking a list when it reflows into columns.
+        if self.library && side && self.library_height.is_none() {
+            self.library_height = Some(self.height());
+        }
         self.side = side;
         self.spring = None;
         self.sizing = true;
-        self.asked = false;
     }
 
     // Apply the page's content height. The extra height goes to the lyrics pane.
@@ -225,7 +224,7 @@ impl Layout {
 
     /// Physical height limits for an edge drag at `tall` (scale x zoom) on a work area `work_h`
     /// high: (min, max, pin). Side drags with lyrics closed pin the height to the content, so
-    /// it follows the width; top and bottom drags can still pull lyrics open.
+    /// it follows the width. Only an open list or lyrics pane accepts height changes.
     fn height_rule(&self, tall: f64, work_h: f64) -> (i32, i32, i32) {
         let px = |css: f64| (css * tall).ceil().clamp(1., work_h.max(1.)) as i32;
         if self.artwork_only {
@@ -237,15 +236,15 @@ impl Layout {
         (px(self.natural + min_extra), px(self.natural + max_extra), pin)
     }
 
-    // Record a size the person dragged to. Returns true when lyrics should open to fill it.
-    pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) -> bool {
+    // Each gesture owns only one dimension. A resize never changes the active pane.
+    pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) {
         let logical: LogicalSize<f64> = size.to_logical(scale * self.zoom);
         let added = logical.height - self.natural;
         let mut next = self.chosen;
-        next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH);
+        if self.side { next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH); }
         if self.library && !self.side {
             let (lo, hi) = self.limits();
-            self.library_extra = added.clamp(lo, hi);
+            self.library_height = Some(self.natural + added.clamp(lo, hi));
         } else if self.grow && !self.side {
             next.extra = added.clamp(MIN_EXTRA, MAX_EXTRA);
         }
@@ -253,13 +252,6 @@ impl Layout {
             self.chosen = next;
             self.queue_save();
         }
-        let open = !self.side && !self.library && !self.grow && !self.asked && added > OPEN_LYRICS;
-        if open && self.chosen.extra < 0. {
-            self.chosen.extra = 0.;
-            self.queue_save();
-        }
-        self.asked |= open;
-        open
     }
 
     fn queue_save(&mut self) {
@@ -315,8 +307,8 @@ fn idle_springs_both_ways_into_the_docked_corner() {
 fn side_drags_follow_the_content_height() {
     let mut layout = Layout::new(Chosen::default(), false);
     layout.fit(252, false, 1.);
-    // Lyrics closed: a side drag pins the content height, top/bottom drags may pull taller.
-    assert_eq!(layout.height_rule(1.5, 1032.), (378, 1098.min(1032), 378));
+    // Closed panels keep their content height.
+    assert_eq!(layout.height_rule(1.5, 1032.), (378, 378, 378));
     layout.fit(328, true, 1.);
     // Lyrics open: the pane absorbs the difference within its range.
     assert_eq!(layout.height_rule(1., 1032.), (212, 808, 0));
@@ -361,7 +353,8 @@ fn saved_sizes_stay_in_range() {
     assert_eq!(Chosen::parse("not json"), Chosen::default());
     assert_eq!(Chosen::parse(r#"{"width":5000,"lyricsExtra":-400}"#), Chosen { width: MAX_WIDTH, extra: MIN_EXTRA });
     assert_eq!(Chosen::parse(r#"{"width":420,"lyricsExtra":120}"#), Chosen { width: 420., extra: 120. });
-    assert!(edge("se").is_some() && edge("x").is_none());
+    assert!(edge("s").is_some() && edge("e").is_some());
+    for name in ["se", "sw", "ne", "nw", "x"] { assert!(edge(name).is_none()); }
 }
 
 #[test]
@@ -371,7 +364,7 @@ fn library_grows_independently_of_lyrics() {
     layout.fit(570, false, 1.);
     assert_eq!(layout.height_rule(1., 1032.), (490, 1032, 0));
     layout.start(false);
-    assert!(!layout.dragged(PhysicalSize::new(1732, 760), 1.));
+    layout.dragged(PhysicalSize::new(1732, 760), 1.);
     assert_eq!(layout.height(), 760.);
     assert_eq!(layout.chosen.extra, -59.);
     layout.library = false;
@@ -379,16 +372,38 @@ fn library_grows_independently_of_lyrics() {
     assert_eq!(layout.height(), 402.);
     layout.library = true;
     layout.fit(360, false, 1.);
-    assert_eq!(layout.height(), 550.);
+    assert_eq!(layout.height(), 760.);
     assert_eq!(layout.target(1.5, (1920, 720)).height, 720);
 }
 
 #[test]
-fn width_only_drag_does_not_ask_for_lyrics() {
+fn library_width_changes_preserve_height_when_space_allows() {
+    let mut layout = Layout::new(Chosen::default(), false);
+    layout.library = true;
+    layout.fit(570, false, 1.);
+    layout.start(true);
+    layout.fit(370, false, 1.);
+    assert_eq!(layout.height(), 570.);
+    layout.start(false);
+    layout.dragged(PhysicalSize::new(900, 340), 1.);
+    layout.fit(570, false, 1.);
+    assert_eq!(layout.height(), 490.);
+    layout.fit(370, false, 1.);
+    assert_eq!(layout.height(), 340.);
+}
+
+#[test]
+fn a_drag_changes_only_its_own_axis() {
     let mut layout = Layout::new(Chosen::default(), false);
     layout.start(true);
     layout.fit(64, false, 1.);
-    assert!(!layout.dragged(PhysicalSize::new(730, 250), 1.));
+    layout.dragged(PhysicalSize::new(730, 250), 1.);
+    assert_eq!(layout.chosen.width, 730.);
+    assert_eq!(layout.height(), 64.);
+    layout.start(false);
+    layout.dragged(PhysicalSize::new(810, 400), 1.);
+    assert_eq!(layout.chosen.width, 730.);
+    assert_eq!(layout.height(), 64.);
     layout.fit(620, false, 1.);
     assert_eq!(layout.height(), 620.);
 }

@@ -510,9 +510,7 @@ fn main() {
                 }
                 // Only a drag that started on an edge changes the size the person chose.
                 if app.layout.sizing && native::left_button_down() {
-                    if app.layout.dragged(size, app.window.scale_factor()) {
-                        app.script("window.growLyrics?.()");
-                    }
+                    app.layout.dragged(size, app.window.scale_factor());
                 } else {
                     app.layout.sizing = false;
                 }
@@ -646,7 +644,10 @@ fn main() {
                     if let Some(edge) = size::edge(&s[7..]) {
                         let side = matches!(&s[7..], "e" | "w");
                         app.layout.start(side);
-                        if app.window.drag_resize_window(edge).is_err() { app.layout.sizing = false; }
+                        if app.window.drag_resize_window(edge).is_err() {
+                            app.layout.sizing = false;
+                            app.script("window.endResize?.()");
+                        }
                     }
                 }
                 s if s.starts_with("height:") => {
@@ -830,6 +831,7 @@ fn main() {
             }
             Event::UserEvent(Action::Dock(native::Placement::Settled)) => {
                 let resized = std::mem::take(&mut app.layout.sizing);
+                app.script("window.endResize?.()");
                 // A throw picks its slot from where it would coast to, so a quick flick
                 // toward a corner docks there. A slow drop behaves as before.
                 let velocity = if resized || app.reduce_motion { (0., 0.) } else { native::release_velocity() };
