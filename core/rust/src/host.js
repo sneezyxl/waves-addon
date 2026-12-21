@@ -683,7 +683,50 @@
       }
       row.append(b)
     }
+    scrollable(row)
     return row
+  }
+  // A row of chips wider than the panel scrolls sideways: by mouse wheel, by dragging it,
+  // and with a fade on whichever side has more. The pressed chip is brought into view.
+  function scrollable(row) {
+    const ends = () => {
+      row.classList.toggle('moreLeft', row.scrollLeft > 2)
+      row.classList.toggle('moreRight', row.scrollLeft + row.clientWidth < row.scrollWidth - 2)
+    }
+    row.addEventListener('scroll', ends, {passive:true})
+    new ResizeObserver(() => {
+      ends()
+      const on = row.querySelector('[aria-pressed=true]')
+      if (on && (on.offsetLeft < row.scrollLeft || on.offsetLeft + on.offsetWidth > row.scrollLeft + row.clientWidth))
+        row.scrollLeft = on.offsetLeft - 8
+    }).observe(row)
+    row.addEventListener('wheel', e => {
+      if (row.scrollWidth <= row.clientWidth) return
+      const step = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      const room = step > 0 ? row.scrollWidth - row.clientWidth - row.scrollLeft : row.scrollLeft
+      // At either end the wheel goes back to scrolling the results.
+      if (room <= 0) return
+      e.preventDefault()
+      row.scrollLeft += step
+    }, {passive:false})
+    let from = null, moved = false
+    row.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || row.scrollWidth <= row.clientWidth) return
+      from = {x:e.clientX, left:row.scrollLeft, id:e.pointerId}
+      moved = false
+    })
+    row.addEventListener('pointermove', e => {
+      if (!from || e.pointerId !== from.id) return
+      const dx = e.clientX - from.x
+      if (!moved && Math.abs(dx) < 5) return
+      if (!moved) { moved = true; row.setPointerCapture(e.pointerId); row.classList.add('dragging') }
+      row.scrollLeft = from.left - dx
+    })
+    const end = () => { from = null; row.classList.remove('dragging') }
+    row.addEventListener('pointerup', end)
+    row.addEventListener('pointercancel', end)
+    // A drag isn't a press: don't switch filters when it ends over a chip.
+    row.addEventListener('click', e => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false } }, true)
   }
   const sectionOf = item => item.section || kinds[item.kind] + 's'
   // Results keep Spotify's own sections and order: Top result, Songs, Artists, Playlists,

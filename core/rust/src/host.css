@@ -301,6 +301,13 @@ html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game])::after
 #library #results .searchFilters { display:flex; flex-wrap:nowrap; justify-content:flex-start; gap:4px; margin:0 0 6px;
   overflow-x:auto; scrollbar-width:none }
 #library #results .searchFilters button { flex:none }
+#library #results .searchFilters { touch-action:pan-x; user-select:none }
+#library #results .searchFilters.dragging { cursor:grabbing }
+#library #results .searchFilters.dragging button { pointer-events:none }
+#library #results .searchFilters.moreRight { mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent) }
+#library #results .searchFilters.moreLeft { mask-image:linear-gradient(to left,#000 calc(100% - 28px),transparent) }
+#library #results .searchFilters.moreLeft.moreRight {
+  mask-image:linear-gradient(to right,transparent,#000 28px,#000 calc(100% - 28px),transparent) }
 #library #results .searchFilters button { height:26px; padding:0 10px; border-radius:13px; font:600 12px "Segoe UI",sans-serif }
 #library #results .searchFilters button[aria-pressed=true] { background:var(--ink); color:var(--paper) }
 @media(max-width:340px) {
