@@ -76,11 +76,32 @@
   if (!await fits(['#lyrics','#play'])) return fail('escape-return')
   get('#save').click()
   if (!await fits(['#spotifySearch input','#liked','#lists']) || !get('#sound').hidden) return fail('step5')
+  // Smoke uses synthetic results only. Keep a scrolled shelf through nested
+  // panels and verify a late reply can still populate the interrupted view.
+  const populate = view => window.shelfItems({view,from:0,done:true,items:
+    Array.from({length:12}, (_,i) => ({kind:'track',name:'Song ' + i,sub:'Artist',id:'test' + i,i}))})
+  get('#liked').click()
+  populate('liked')
+  if (!await fits(['#results','#liked','#lists'])) return fail('shelf-fit')
+  get('#results').scrollTop = 90
+  const offset = get('#results').scrollTop
+  get('#speaker').click()
+  if (!await fits(['#volume'])) return fail('shelf-volume')
+  get('#speaker').click()
+  if (!await fits(['#results']) || !offset || Math.abs(get('#results').scrollTop-offset)>1 ||
+      get('#liked').getAttribute('aria-pressed') !== 'true') return fail('shelf-scroll')
+  get('#lists').click()
+  get('#settings').click()
+  if (!await fits(['#quitPlayer'])) return fail('shelf-settings')
+  populate('lists')
+  get('#settings').click()
+  if (!await fits(['#lists','#results']) || get('#results').dataset.shelf !== 'lists' ||
+      get('#results .result span')?.textContent !== 'Song 0') return fail('shelf-return')
   get('#save').click()
   if (!await fits(['#lyrics','#play'])) return fail('search-return')
   const original = get('#themes [aria-pressed=true]')
   get('#settings').click()
-  function checkMenu() {
+  function checkContrast(menu) {
     const get = selector => document.querySelector(selector)
     const panel = get('main')
     const canvas = document.createElement('canvas')
@@ -108,7 +129,7 @@
     let minimum = 21
     try {
       for (const mode of get('#themes').children) {
-        if (mode.hidden) continue
+        if (mode.hidden || (!menu && !['glass','game'].includes(mode.value))) continue
         mode.click()
         const layered = !get('#surface').hidden
         const cases = layered ? [[0,0,true],[0,100,false],[50,50,true],[100,0,false],[100,100,true]] : [saved]
@@ -117,7 +138,9 @@
           const layer = getComputedStyle(panel,'::after')
           if (layered && (layer.content === 'none' || layer.pointerEvents !== 'none')) throw Error('menu-layer')
           const paper = layered ? layer.backgroundColor : getComputedStyle(panel).backgroundColor
-          const labels = document.querySelectorAll('header, #settings, #appearance :is(button,label,output,.build span)')
+          const labels = document.querySelectorAll(menu
+            ? 'header, #settings, #appearance :is(button,label,output,.build span)'
+            : 'h1, #artist, #album, footer, nav button, #lyrics p, #lyric-style button, #lyric-style small')
           for (const el of labels) {
             if (!el.getClientRects().length || el.disabled) continue
             const style = getComputedStyle(el)
@@ -142,7 +165,7 @@
     }
     return minimum
   }
-  checkMenu()
+  checkContrast(true)
   get('#themes [value=glass]').click()
   if (!await fits(['#settings', '#density', '#opacity', '#smooth', '#quitPlayer'])) return fail('step6')
   get('#themes [value=game]').click()
@@ -150,10 +173,12 @@
   original.click()
   get('#settings').click()
   if (!await fits(['#lyrics','#play'])) return fail('settings-return')
-  if (getComputedStyle(get('main'),'::after').content !== 'none') return fail('menu-layer-leak')
+
+  checkContrast(false)
   get('#expand').click()
   await wait(300)
   if (!get('#lyrics').hidden) return fail('explicit-close')
+  checkContrast(false)
   get('#speaker').click()
   get('#speaker').click()
   if (!get('#lyrics').hidden) return fail('stay-closed')

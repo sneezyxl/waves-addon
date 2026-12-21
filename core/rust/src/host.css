@@ -123,7 +123,6 @@ html[data-layout=compact] #results[data-shelf] { max-height:151px }
 #results[data-shelf][data-look=grid] :is(.shelfBack,.searchStatus) { grid-column:1/-1 }
 #library #results[data-shelf][data-look=grid] .shelfBack { min-height:34px; justify-content:center; background:transparent }
 .searchStatus { margin:6px 0; font-size:13px; opacity:.75 }
-main[data-theme=glass]:not(:has(:is(#appearance,#sound,#library):not([hidden]))) #player { text-shadow:0 1px 4px #0009 }
 #scenery, #scene-row { display:none !important }
 #themes button { padding:0 6px }
 #themes { gap:4px }
@@ -171,7 +170,7 @@ html[data-layout=banner] header section { display:flex; align-items:baseline; ga
 html[data-layout=banner] header section > * { flex:0 1 auto; min-width:0; margin:0 }
 html[data-layout=banner] h1 { font-size:17px }
 html[data-layout=banner] #artist { font-size:14px; opacity:.85 }
-html[data-layout=banner] :is(#album, .tools, #expand, footer, #lyrics, #library, #appearance) { display:none !important }
+html[data-layout=banner] :is(#album, footer, #lyrics, #library, #appearance) { display:none !important }
 html[data-layout=banner] #player:has(#sound:not([hidden])) { flex-wrap:wrap; height:auto; row-gap:0 }
 html[data-layout=banner] header { height:46px }
 html[data-layout=banner] #sound { flex:0 0 100%; margin:6px 0 }
@@ -183,7 +182,7 @@ html[data-layout=art] header :is(img,#placeholder) { width:100%; border-radius:0
 /* Some Spotify builds hand Windows the cover with a Spotify logo strip under the art (seen on
    Windows 10). Covers are shown square, so keep the top: the album art only, on every system. */
 header img { object-position:50% 0 }
-html[data-layout=banner] .actions { display:flex }
+html[data-layout=banner] :is(.tools,.actions) { display:flex; gap:3px; flex:none }
 html[data-layout=banner] nav { flex:none; margin:0; gap:4px }
 html[data-layout=banner] nav button { width:34px; height:34px }
 html[data-layout=banner] nav #play { width:40px; height:40px }
@@ -221,8 +220,8 @@ html[data-still][data-acted] header :is(img,#placeholder) { animation:none }
    cancel the delay. Keep focus targets and the user's opacity setting intact. */
 body { overflow:auto; scrollbar-width:none }
 main { transition:border-radius .18s ease-out, opacity .12s ease-out }
-main[data-paused]:not(:hover):not(:has(:focus-visible)):not(:has(:is(#appearance,#sound,#library,#lyrics):not([hidden]))) {
-  opacity:.68;
+main[data-paused]:not([data-theme=game],[data-theme=glass]):not(:hover):not(:has(:focus-visible)):not(:has(:is(#appearance,#sound,#library,#lyrics):not([hidden]))) {
+  opacity:.97;
   transition: border-radius .18s ease-out, opacity .45s ease-out 12s;
 }
 html[data-still] :is(main, #waiting) { transition:none !important; opacity:1 !important }
@@ -241,15 +240,19 @@ html[data-still] #lyrics:not([hidden]) { animation:none }
 /* Artwork predicts the palette, not the desktop. Keep an independent reading
    layer above the fading artwork and below content, even at 0% surface opacity.
    Use the same ink/paper pair as the controls, including manual contrast. */
-main:is([data-theme=glass],[data-theme=game]):has(:is(#appearance,#sound,#library):not([hidden])) {
+html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game]) {
   text-shadow:none;
+  --reading-tint:70%;
 }
-main:is([data-theme=glass],[data-theme=game]):has(:is(#appearance,#sound,#library):not([hidden]))::after {
+html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game]):has(:is(#appearance,#sound,#library,#lyrics):not([hidden])) {
+  --reading-tint:77%;
+}
+html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game])::after {
   content:""; position:absolute; inset:0; z-index:-1; pointer-events:none; border-radius:inherit;
-  background:color-mix(in srgb,var(--paper) 77%,transparent);
+  background:color-mix(in srgb,var(--paper) var(--reading-tint),transparent);
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  main:is([data-theme=glass],[data-theme=game]):has(:is(#appearance,#sound,#library):not([hidden]))::after {
+  html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game])::after {
     background:var(--paper);
   }
 }
@@ -263,3 +266,35 @@ main:is([data-theme=glass],[data-theme=game]):has(:is(#appearance,#sound,#librar
   background:linear-gradient(to right,var(--ink) var(--progress),color-mix(in srgb,var(--ink) 64%,transparent) 0);
 }
 #library :is(#results strong, #results .result small, .searchStatus) { opacity:.94 }
+
+/* Keep secondary lines readable without competing with the sung word. */
+#album, html[data-layout=banner] #artist, #lyric-style small,
+#lyrics p:not([aria-current]) { opacity:.94 }
+#lyric-style + #lyrics p[aria-current] span {
+  mask-image:linear-gradient(to right,black var(--fill),rgb(0 0 0 / .84) calc(var(--fill) + 5%));
+  background:linear-gradient(currentColor,currentColor) left bottom / var(--fill,0%) 2px no-repeat;
+}
+#lyrics p[aria-current] { box-shadow:inset 3px 0 0 currentColor; padding-left:10px }
+#player > input::-webkit-slider-runnable-track, #volume::-webkit-slider-runnable-track {
+  background:linear-gradient(to right,var(--ink) var(--progress),color-mix(in srgb,var(--ink) 64%,transparent) 0);
+}
+#player :is(header,nav,#lyric-style,#library) :focus-visible { outline-color:var(--ink) }
+#save[aria-expanded=true] { background:var(--ink); color:var(--paper); outline:none }
+#save[aria-expanded=true]:focus-visible { outline:2px solid var(--ink) }
+#library #shortcuts { display:grid; grid-template-columns:1fr 1.45fr 1fr; gap:4px }
+#library #shortcuts button { padding:0 3px; border-radius:18px; font:600 13px "Segoe UI",sans-serif }
+#library #spotifySearch { gap:6px }
+#spotifySearch input::placeholder { color:inherit; opacity:.9 }
+#library #results:focus-within .result:focus-visible { outline:2px solid var(--ink); outline-offset:-2px }
+#library #results[data-shelf] .result:not(.shelfBack) { padding-right:30px; position:relative }
+#library #results[data-shelf] .result:not(.shelfBack)::after {
+  content:""; position:absolute; right:11px; top:calc(50% - 5px);
+  border:5px solid transparent; border-right:0; border-left:8px solid currentColor;
+}
+#library #results[data-shelf=browse] .result:not(.shelfBack)::after {
+  width:7px; height:7px; transform:rotate(45deg); border:solid currentColor; border-width:2px 2px 0 0;
+}
+@media(max-width:340px) {
+  #library #shortcuts button { font-size:12px }
+  #lyric-style button { padding:0 8px }
+}
