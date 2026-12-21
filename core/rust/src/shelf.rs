@@ -18,11 +18,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
 type El = IUIAutomationElement;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum View { Liked, Lists, Browse, Genre, Tracks }
+pub enum View { Liked, Lists, Browse, Genre, Tracks, Artist }
 
 impl View {
     fn name(self) -> &'static str {
-        match self { View::Liked => "liked", View::Lists => "lists", View::Browse => "browse", View::Genre => "genre", View::Tracks => "tracks" }
+        match self { View::Liked => "liked", View::Lists => "lists", View::Browse => "browse", View::Genre => "genre", View::Tracks => "tracks", View::Artist => "artist" }
     }
 }
 
@@ -103,6 +103,8 @@ struct Entry {
     play: Option<El>,
     // Something to click that opens the item inside Spotify (a library row or card link).
     open: Option<El>,
+    // The heading Spotify shows it under on pages made of sections (an artist's page).
+    section: String,
 }
 
 pub struct Shelf {
@@ -331,7 +333,7 @@ fn read_lists(s: &Spotify, shelf: &mut Shelf) -> usize {
     let before = shelf.items.len();
     for r in rows {
         if r.kind != "playlist" || r.title.is_empty() || shelf.items.iter().any(|e| e.id == r.id) { continue; }
-        shelf.items.push(Entry { kind: "playlist", id: r.id, name: r.title, sub: owner(&r.sub), play: None, open: Some(r.el) });
+        shelf.items.push(Entry { kind: "playlist", id: r.id, name: r.title, sub: owner(&r.sub), play: None, open: Some(r.el), section: String::new() });
     }
     shelf.items.len() - before
 }
@@ -406,7 +408,7 @@ fn liked_rows(s: &Spotify, grid: &El) -> Vec<Entry> {
             track
         };
         if out.iter().any(|e: &Entry| e.id == id) { continue; }
-        out.push(Entry { kind: "track", id, name: title, sub: artists, play: r.play, open: None });
+        out.push(Entry { kind: "track", id, name: title, sub: artists, play: r.play, open: None, section: String::new() });
     }
     out
 }
@@ -484,7 +486,7 @@ fn page_links(s: &Spotify, kinds: &[&str]) -> Vec<Entry> {
         let play = plays.iter().find(|(label, _)| *label == format!("Play {n}")).map(|p| p.1.clone());
         let sub = match k { "playlist" => "Playlist", "album" => "Album", "show" => "Podcast",
             "episode" => "Episode", "audiobook" => "Audiobook", "artist" => "Artist", _ => "" };
-        out.push(Entry { kind: k, id, name: n, sub: sub.into(), play, open: Some(l) });
+        out.push(Entry { kind: k, id, name: n, sub: sub.into(), play, open: Some(l), section: String::new() });
         if out.len() >= 80 { break; }
     }
     out
@@ -546,7 +548,7 @@ fn json(shelf: &Shelf, from: usize) -> serde_json::Value {
         "from": from,
         "done": shelf.done,
         "items": shelf.items.iter().enumerate().skip(from).map(|(i, e)| serde_json::json!({
-            "i": i, "kind": e.kind, "id": e.id, "name": e.name, "sub": e.sub,
+            "i": i, "kind": e.kind, "id": e.id, "name": e.name, "sub": e.sub, "section": e.section,
         })).collect::<Vec<_>>(),
     })
 }
@@ -567,7 +569,8 @@ pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, found: Option<Fou
     let label = match &want {
         Want::Open(v) => v.name(),
         Want::Genre(_) => "genre",
-        Want::Item(..) | Want::Found(..) => "tracks",
+        // The page replies with the view it opened; an error goes to whichever is waiting.
+        Want::Item(..) | Want::Found(..) => "open",
         Want::Back => shelf.as_ref().and_then(|t| t.parent.as_ref()).map(|p| p.view.name()).unwrap_or("back"),
         Want::More => shelf.as_ref().map(|x| x.view.name()).unwrap_or("more"),
     };
@@ -619,8 +622,8 @@ pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, found: Option<Fou
         },
         Want::Found(..) => match found {
             None => failure(label, "Search again, Spotify moved on from those results."),
-            Some(f) if !opens(f.kind) => failure(label, "Only playlists and albums open here."),
-            Some(f) => match open_tracks(s, &guard, f.kind, &f.id, &f.name, f.open) {
+            Some(f) if !opens(f.kind) => failure(label, "Only playlists, albums and artists open here."),
+            Some(f) => match open_any(s, &guard, f.kind, &f.id, &f.name, f.open) {
                 Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
                 Err(text) => failure(label, text),
             },
@@ -679,6 +682,12 @@ pub fn pick(s: Option<&Spotify>, shelf: Option<&mut Shelf>, i: usize, id: &str, 
     let ok = match open.view {
         View::Liked | View::Tracks => play_liked(s, &guard, open, i),
         View::Lists => play_list(s, &guard, open, i),
+        // The artist page re-renders as Spotify plays; use the row's live button.
+        View::Artist => {
+            let e = &open.items[i];
+            page_entries(s).into_iter().find(|f| f.kind == e.kind && f.id == e.id && f.section == e.section)
+                .and_then(|f| f.play).or(e.play.clone()).is_some_and(|b| invoke(&b))
+        }
         _ => open.items[i].play.as_ref().is_some_and(invoke),
     };
     guard.settle(Duration::from_millis(400));
@@ -760,14 +769,18 @@ fn play_list(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
 
 // "Play <playlist>" at the top of an opened list: Spotify's own big Play button on that page.
 fn play_all(s: Option<&Spotify>, open: &mut Shelf, proxy: &Proxy) -> (bool, Option<String>) {
-    if open.view != View::Tracks { return (false, None) }
+    if !matches!(open.view, View::Tracks | View::Artist) { return (false, None) }
     let uri = open.list.as_ref().filter(|(_, id)| safe_id(id, false)).map(|(k, id)| format!("{k}:{id}"));
     let Some(s) = s else { return (false, uri) };
     if usable(s).is_err() { return (false, uri); }
     let guard = Focus::new(s.pid, proxy);
     let wanted = format!("Play {}", open.title);
     let ok = main_view(s).is_some_and(|scope| {
-        find_typed(s, &scope, UIA_ButtonControlTypeId).iter().find(|b| name(b).trim() == wanted.trim()).is_some_and(invoke)
+        let buttons = find_typed(s, &scope, UIA_ButtonControlTypeId);
+        // An artist page's big button may be labelled just "Play".
+        buttons.iter().find(|b| name(b).trim() == wanted.trim())
+            .or_else(|| (open.view == View::Artist).then(|| buttons.iter().find(|b| name(b).trim() == "Play")).flatten())
+            .is_some_and(invoke)
     });
     guard.settle(Duration::from_millis(400));
     (ok, uri)
@@ -798,7 +811,50 @@ fn find_link(s: &Spotify, kind: &str, id: &str) -> Option<El> {
         .find(|l| link(&value(l)).is_some_and(|(k, i)| k == kind && i == id))
 }
 
-fn opens(kind: &str) -> bool { matches!(kind, "playlist" | "album") }
+fn opens(kind: &str) -> bool { matches!(kind, "playlist" | "album" | "artist") }
+
+// What Spotify's artist page shows, in its sections: Popular songs, Discography, Featuring,
+// Fans also like, Appears on... read with the same section reader as search results.
+fn page_entries(s: &Spotify) -> Vec<Entry> {
+    let Some(snap) = main_view(s).and_then(|m| s.snapshot(&m)) else { return Vec::new() };
+    crate::search::parse(&snap).0.into_iter()
+        .filter_map(|it| {
+            let kind = *KINDS.iter().find(|k| **k == it.kind.name())?;
+            Some(Entry { kind, id: it.id, name: it.name, sub: it.sub, play: it.play, open: it.open, section: it.section })
+        }).collect()
+}
+
+fn open_artist(s: &Spotify, guard: &Focus, id: &str, title: &str, el: Option<El>) -> Result<Shelf, &'static str> {
+    let before: Vec<(String, String)> = page_entries(s).into_iter().map(|e| (e.kind.to_owned(), e.id)).collect();
+    let clicked = el.is_some_and(|e| invoke_up(s, &e)) || find_link(s, "artist", id).is_some_and(|l| invoke(&l));
+    if !clicked { return Err("Spotify moved on from that page. Search again."); }
+    // The page is ready once its songs are on screen and it isn't the page we left.
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut items = Vec::new();
+    let mut last = 0;
+    while Instant::now() < end {
+        guard.restore();
+        std::thread::sleep(Duration::from_millis(150));
+        let now = page_entries(s);
+        let changed = now.iter().map(|e| (e.kind.to_owned(), e.id.clone())).collect::<Vec<_>>() != before;
+        let songs = now.iter().any(|e| e.kind == "track");
+        // Two reads in a row with the same count: Spotify finished drawing the sections.
+        if changed && songs && now.len() == last { items = now; break; }
+        last = if changed { now.len() } else { 0 };
+        if changed && songs { items = now; }
+    }
+    if items.is_empty() { return Err("Spotify didn't open that artist in time."); }
+    let mut shelf = Shelf::new(View::Artist, title);
+    shelf.items = items;
+    shelf.done = true;
+    shelf.list = Some(("artist", id.to_owned()));
+    Ok(shelf)
+}
+
+// A playlist, album or artist: its song list, or the artist's page.
+fn open_any(s: &Spotify, guard: &Focus, kind: &'static str, id: &str, title: &str, el: Option<El>) -> Result<Shelf, &'static str> {
+    if kind == "artist" { open_artist(s, guard, id, title, el) } else { open_tracks(s, guard, kind, id, title, el) }
+}
 
 fn open_tracks(s: &Spotify, guard: &Focus, kind: &'static str, id: &str, title: &str, el: Option<El>) -> Result<Shelf, &'static str> {
     let before = grid_names(s);
@@ -833,13 +889,13 @@ fn open_tracks(s: &Spotify, guard: &Focus, kind: &'static str, id: &str, title: 
 // Open item i of Playlists or a Browse category.
 fn open_item(s: &Spotify, guard: &Focus, open: &Shelf, i: usize, id: &str) -> Result<Shelf, &'static str> {
     let entry = open.items.get(i).filter(|e| e.id == id).ok_or("Open the list again.")?;
-    if !opens(entry.kind) { return Err("Only playlists and albums open here."); }
+    if !opens(entry.kind) { return Err("Only playlists, albums and artists open here."); }
     let el = match open.view {
         View::Lists => lib_row(s, guard, open, i).map(|r| r.el).or(entry.open.clone()),
         // Spotify re-renders cards: a fresh link beats the one read earlier.
         _ => find_link(s, entry.kind, &entry.id).or(entry.open.clone()),
     };
-    open_tracks(s, guard, entry.kind, &entry.id, &entry.name, el)
+    open_any(s, guard, entry.kind, &entry.id, &entry.name, el)
 }
 
 // Spotify's own Back button, so its page matches the list Waves goes back to.
@@ -853,13 +909,13 @@ fn back(s: &Spotify, guard: &Focus, shelf: &mut Option<Shelf>) -> serde_json::Va
         return failure("back", "Nothing to go back to.");
     };
     let pressed = go_back(s);
-    if pressed && parent.view == View::Genre {
-        // The category's cards render again; pick up their live Play buttons and links.
+    if pressed && matches!(parent.view, View::Genre | View::Artist) {
+        // The page's cards render again; pick up their live Play buttons and links.
         let end = Instant::now() + Duration::from_secs(3);
         while Instant::now() < end {
             guard.restore();
             std::thread::sleep(Duration::from_millis(120));
-            let fresh = page_links(s, CARDS);
+            let fresh = if parent.view == View::Artist { page_entries(s) } else { page_links(s, CARDS) };
             if fresh.is_empty() { continue; }
             for e in &mut parent.items {
                 if let Some(f) = fresh.iter().find(|f| f.kind == e.kind && f.id == e.id) {
@@ -889,7 +945,7 @@ fn shelf_wants() {
     assert_eq!(want("back"), Some(Want::Back));
     assert_eq!(want("open:x:abc"), None);
     assert_eq!(want("open:1:a/b"), None);
-    assert!(opens("playlist") && opens("album") && !opens("artist") && !opens("track"));
+    assert!(opens("playlist") && opens("album") && opens("artist") && !opens("track"));
 }
 
 #[test]

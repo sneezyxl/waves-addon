@@ -624,8 +624,9 @@
   const query = get('#spotifySearch input'), results = get('#results')
   const kinds = {track:'Song', artist:'Artist', album:'Album', playlist:'Playlist', show:'Podcast',
     episode:'Episode', audiobook:'Audiobook', user:'Profile'}
-  // Playlists and albums open their songs right here, like Spotify opens their page.
-  const opens = item => item.kind === 'playlist' || item.kind === 'album'
+  // Playlists and albums open their songs right here, and artists their page (Popular,
+  // Discography...), like Spotify opens them.
+  const opens = item => item.kind === 'playlist' || item.kind === 'album' || item.kind === 'artist'
   let pending, shown = null, filter = 'all'
   const term = () => query.value.trim()
   function status(text) {
@@ -716,7 +717,7 @@
         b.append(name, sub)
         if (!r.recent && opens(item)) {
           b.classList.add('opens')
-          b.title = 'Show songs in ' + item.name
+          b.title = 'Open ' + item.name
           b.onclick = () => openList(item, 'search')
         } else {
           b.title = 'Play ' + item.name
@@ -742,8 +743,9 @@
     const parent = from === 'search' ? {view:'search'} : {view:shelf.view, title:shelf.title}
     for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',
       String(name === (parent.view === 'genre' ? 'browse' : parent.view)))
-    shelf = {view:'tracks', done:false, loading:true, count:0, title:item.name, parent}
-    results.dataset.shelf = 'tracks'
+    // 'open' until Spotify says what it opened: a song list or an artist's page.
+    shelf = {view:'open', done:true, loading:true, count:0, title:item.name, parent}
+    results.dataset.shelf = 'open'
     paintLook()
     results.scrollTop = 0
     status('Loading ' + item.name + '…')
@@ -808,9 +810,9 @@
     if (item.kind === 'genre') {
       b.title = 'Show ' + item.name
       b.onclick = () => openShelf('genre', item)
-    } else if (opens(item) && (shelf.view === 'lists' || shelf.view === 'genre')) {
+    } else if (opens(item) && /^(lists|genre|artist)$/.test(shelf.view)) {
       b.classList.add('opens')
-      b.title = 'Show songs in ' + item.name
+      b.title = 'Open ' + item.name
       b.onclick = () => openList(item, 'shelf')
     } else {
       b.title = 'Play ' + item.name
@@ -837,14 +839,19 @@
   }).observe(results)
   results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
   window.shelfItems = r => {
-    if ((library.hidden && !resumeLibrary) || !shelf || r.view !== shelf.view) return
+    if ((library.hidden && !resumeLibrary) || !shelf) return
+    if (shelf.view === 'open' && /^(tracks|artist)$/.test(r.view)) {
+      shelf.view = results.dataset.shelf = r.view
+      shelf.done = false
+    }
+    if (r.view !== shelf.view) return
     shelf.loading = false
     results.querySelector('.shelfMore')?.remove()
     if (r.error) {
       if (!shelf.count) {
         shelf.done = shelf.failed = true
         status(r.error)
-        if (shelf.view === 'tracks') results.prepend(backButton())
+        if (shelf.parent) results.prepend(backButton())
         if (shelf.view === 'liked' || shelf.view === 'lists') {
           const view = shelf.view
           const retry = document.createElement('button')
@@ -858,10 +865,19 @@
       shelf.done = true
       return
     }
-    const rows = r.items.map(shelfRow)
+    // An artist's page keeps Spotify's headings: Popular, Discography, Fans also like...
+    const rows = []
+    for (const item of r.items) {
+      if (shelf.view === 'artist' && item.section && item.section !== shelf.section) {
+        const h = document.createElement('strong')
+        h.textContent = shelf.section = item.section
+        rows.push(h)
+      }
+      rows.push(shelfRow(item))
+    }
     if (!r.from) {
       const parts = []
-      if (shelf.view === 'tracks') {
+      if (shelf.view === 'tracks' || shelf.view === 'artist') {
         parts.push(backButton())
         const play = document.createElement('button')
         play.type = 'button'
@@ -884,7 +900,7 @@
     } else {
       results.append(...rows)
     }
-    shelf.count += rows.length
+    shelf.count += r.items.length
     shelf.done = r.done || (!!r.from && !rows.length)
     // Keep going while the list is still too short to scroll.
     if (!library.hidden && nearEnd()) loadMore()

@@ -65,16 +65,16 @@ impl Kind {
     }
 }
 
-struct Item {
-    kind: Kind,
-    id: String,
-    name: String,
-    sub: String,
+pub(crate) struct Item {
+    pub(crate) kind: Kind,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) sub: String,
     // The heading Spotify shows this result under ("Top result", "Songs", "Featuring X"...).
-    section: String,
-    play: Option<IUIAutomationElement>,
+    pub(crate) section: String,
+    pub(crate) play: Option<IUIAutomationElement>,
     // The card or link that opens it inside Spotify.
-    open: Option<IUIAutomationElement>,
+    pub(crate) open: Option<IUIAutomationElement>,
 }
 
 // Spotify links look like https://xpui.app.spotify.com/track/<id>?si=...
@@ -391,7 +391,8 @@ fn collect(el: &IUIAutomationElement, path: &mut Vec<String>, page: &mut Page) {
 const PER_SECTION: usize = 12;
 const MOST: usize = 80;
 
-fn parse(root: &IUIAutomationElement) -> (Vec<Item>, Vec<Chip>) {
+// Also reads other Spotify pages made of the same sections, like an artist's (see shelf.rs).
+pub(crate) fn parse(root: &IUIAutomationElement) -> (Vec<Item>, Vec<Chip>) {
     let mut page = Page::default();
     collect(root, &mut Vec::new(), &mut page);
     let Page { found, plays, mut chips, cards } = page;
