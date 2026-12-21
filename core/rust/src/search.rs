@@ -20,7 +20,7 @@ use windows::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
     SetForegroundWindow,
 };
 
@@ -153,8 +153,18 @@ impl Spotify {
     // Wait for an element while keeping focus where the person left it.
     pub(crate) fn wait_for(&self, guard: &Focus, property: UIA_PROPERTY_ID, value: &str,
         control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
+        self.wait_for_any(guard, property, &[value], control, limit)
+    }
+
+    // Same, for an element whose property has any of these values.
+    pub(crate) fn wait_for_any(&self, guard: &Focus, property: UIA_PROPERTY_ID, values: &[&str],
+        control: Option<UIA_CONTROLTYPE_ID>, limit: Duration) -> Option<IUIAutomationElement> {
         let root = self.root()?;
-        let mut cond = self.condition(property, VARIANT::from(BSTR::from(value)))?;
+        let mut cond = self.condition(property, VARIANT::from(BSTR::from(*values.first()?)))?;
+        for value in &values[1..] {
+            let other = self.condition(property, VARIANT::from(BSTR::from(*value)))?;
+            cond = unsafe { self.client.CreateOrCondition(&cond, &other).ok()? };
+        }
         if let Some(control) = control {
             let only = self.condition(UIA_ControlTypePropertyId, VARIANT::from(control.0))?;
             cond = unsafe { self.client.CreateAndCondition(&cond, &only).ok()? };
@@ -197,11 +207,13 @@ impl Focus {
         let before = unsafe { GetForegroundWindow() };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(before, &mut pid) };
+        if pid == spotify { crate::park::touch() } else { crate::park::touch_from(before) }
         let waves = (pid == std::process::id()).then(|| proxy.clone());
         Focus { before, spotify, waves }
     }
 
     pub(crate) fn restore(&self) {
+        crate::park::touch();
         if self.before.is_null() { return; }
         unsafe {
             let mut before = 0;
@@ -495,7 +507,7 @@ fn failure(term: &str, text: &str) -> serde_json::Value {
 type Results = (Vec<Item>, Vec<Chip>);
 
 fn find(spotify: &Spotify, term: &str, proxy: &Proxy) -> Result<Results, &'static str> {
-    if unsafe { IsIconic(spotify.hwnd.0) } != 0 {
+    if !crate::park::awake(spotify.hwnd.0, spotify.pid) {
         return Err("Spotify is minimized. Restore its window and try again.");
     }
     let end = Instant::now() + Duration::from_secs(2);
@@ -522,15 +534,29 @@ fn find(spotify: &Spotify, term: &str, proxy: &Proxy) -> Result<Results, &'stati
         // The page keeps the previous results until this title appears.
         // The Document shares this name but also holds the Your Library sidebar, so only
         // the Group of the results page counts.
+        // Spotify may spell the spaces of the term as "+" in that title.
         let title = format!("Search for {term} | Spotify");
-        let page = spotify.wait_for(&guard, UIA_NamePropertyId, &title, Some(UIA_GroupControlTypeId), Duration::from_secs(4))
+        let plus = format!("Search for {} | Spotify", term.replace(' ', "+"));
+        let page = spotify.wait_for_any(&guard, UIA_NamePropertyId, &[&title, &plus], Some(UIA_GroupControlTypeId), Duration::from_secs(4))
             .ok_or("Spotify did not return results in time.")?;
         // Rows render a moment after the title changes, and elements can vanish mid-read.
-        let end = Instant::now() + Duration::from_millis(1500);
+        // Right after the title changes the page can still hold the previous search's rows,
+        // so wait for rows that differ from the last results and read the same twice.
+        static PREVIOUS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let ids = |items: &[Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let previous = PREVIOUS.lock().unwrap().clone();
+        let end = Instant::now() + Duration::from_millis(2500);
+        let mut last: Option<Vec<String>> = None;
         loop {
             guard.restore();
             let found = spotify.snapshot(&page).map(|s| parse(&s)).unwrap_or_default();
-            if !found.0.is_empty() || Instant::now() >= end { return Ok(found); }
+            let now = ids(&found.0);
+            let fresh = !found.0.is_empty() && now != previous && last.as_ref() == Some(&now);
+            if fresh || Instant::now() >= end {
+                *PREVIOUS.lock().unwrap() = now;
+                return Ok(found);
+            }
+            last = Some(now);
             std::thread::sleep(Duration::from_millis(100));
         }
     })();
