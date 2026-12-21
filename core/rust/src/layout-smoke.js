@@ -91,6 +91,11 @@
   if (!await fits(['#results']) || !offset || Math.abs(get('#results').scrollTop-offset)>1 ||
       get('#liked').getAttribute('aria-pressed') !== 'true') return fail('shelf-scroll')
   get('#lists').click()
+  window.shelfItems({view:'lists',error:'Library unavailable'})
+  const retry = get('#results button')
+  if (retry?.textContent !== 'Retry Playlists') return fail('playlist-retry')
+  retry.click()
+  if (get('#results').dataset.shelf !== 'lists' || !get('#results .searchStatus')) return fail('playlist-reload')
   get('#settings').click()
   if (!await fits(['#quitPlayer'])) return fail('shelf-settings')
   populate('lists')

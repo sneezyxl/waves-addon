@@ -201,7 +201,53 @@ fn find_typed(s: &Spotify, scope: &El, control: UIA_CONTROLTYPE_ID) -> Vec<El> {
 
 // ---------- Your Library sidebar ----------
 
-struct LibRow { kind: &'static str, id: String, title: String, sub: String, el: El }
+struct LibRow {
+    kind: &'static str, id: String, title: String, sub: String, el: El,
+    // Only a Play control from this exact sidebar row, never a global title match.
+    play: Option<El>,
+}
+
+// Some Spotify Desktop layouts omit listrow-title IDs. The accessible row
+// names the playlist and its navigation button includes the type and owner.
+// Strip the known title first: the title itself may contain "Playlist •".
+fn playlist_label(title: &str, label: &str) -> Option<(String, String)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let title = title.trim();
+    if title.is_empty() || title.eq_ignore_ascii_case("Liked Songs") { return None; }
+    let rest = label.trim().strip_prefix(title)?;
+    if !rest.starts_with(char::is_whitespace) { return None; }
+    let (kind, author) = rest.trim().split_once('•')?;
+    if !matches!(kind.trim(), "Playlist" | "Pinned Playlist") { return None; }
+    let author = author.trim();
+    if author.is_empty() { return None; }
+    let mut key = DefaultHasher::new();
+    (title, author).hash(&mut key);
+    // The dash excludes this local key from Spotify URI handoff in pick().
+    Some((format!("list-{:016x}", key.finish()), author.to_owned()))
+}
+
+fn playlist_play(title: &str, button: &str) -> bool {
+    button.strip_prefix("Play ").is_some_and(|t| t.trim() == title.trim())
+}
+
+fn sidebar_playlists(el: &El, rows: &mut Vec<LibRow>) {
+    if kind(el) == UIA_DataItemControlTypeId || kind(el) == UIA_ListItemControlTypeId {
+        let title = name(el).trim().to_owned();
+        let mut nodes = Vec::new();
+        walk(el, &mut nodes);
+        let mut buttons = nodes.iter().filter(|e| kind(e) == UIA_ButtonControlTypeId);
+        if let Some((nav, (id, author))) = buttons.clone().find_map(|b| {
+            playlist_label(&title, &name(b)).map(|pair| (b, pair))
+        }) {
+            if !rows.iter().any(|r| r.id == id || (r.kind == "playlist" && r.title == title && owner(&r.sub) == author)) {
+                let play = buttons.find(|b| playlist_play(&title, &name(b))).cloned();
+                rows.push(LibRow { kind: "playlist", id, title, sub: format!("Playlist • {author}"), el: nav.clone(), play });
+            }
+            return;
+        }
+    }
+    for child in children(el) { sidebar_playlists(&child, rows); }
+}
 
 fn library(s: &Spotify) -> (Option<El>, Vec<LibRow>) {
     let Some(root) = s.root() else { return (None, Vec::new()) };
@@ -217,13 +263,18 @@ fn library(s: &Spotify) -> (Option<El>, Vec<LibRow>) {
                 if let Some(u) = id.strip_prefix("listrow-title-") {
                     let Some((kind, item)) = uri(u) else { continue };
                     if rows.iter().any(|r| r.kind == kind && r.id == item) { continue; }
-                    rows.push(LibRow { kind, id: item, title: name(el).trim().to_owned(), sub: String::new(), el: el.clone() });
+                    rows.push(LibRow { kind, id: item, title: name(el).trim().to_owned(), sub: String::new(), el: el.clone(), play: None });
                 } else if let Some(u) = id.strip_prefix("listrow-subtitle-") {
                     let Some((kind, item)) = uri(u) else { continue };
                     if let Some(r) = rows.iter_mut().find(|r| r.kind == kind && r.id == item) {
                         r.sub = name(el).trim().to_owned();
                     }
                 }
+            }
+            if name(&grid).trim() == "Your Library" {
+                sidebar_playlists(&snap, &mut rows);
+                // Keep the scroll anchor even when the first screen contains only albums.
+                return (Some(grid), rows);
             }
             if rows.len() > best.1.len() { best = (Some(grid), rows); }
         }
@@ -490,8 +541,12 @@ pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, proxy: &Proxy) ->
             let (grid, _) = library(s);
             if let Some(g) = &grid { if page(s, g, 0, None) { std::thread::sleep(Duration::from_millis(200)); } }
             read_lists(s, &mut fresh);
+            if fresh.items.is_empty() && fresh.anchor.is_some() {
+                // Spotify virtualizes the sidebar. Look beyond a first screen of non-playlists.
+                let _ = more(s, &guard, &mut fresh);
+            }
             if fresh.items.is_empty() {
-                failure(label, "No playlists in Spotify's library. Show Playlists in Your Library and try again.")
+                failure(label, "Waves couldn't read any playlists. In Spotify, expand Your Library and select Playlists, then retry.")
             } else {
                 let v = json(&fresh, 0);
                 *shelf = Some(fresh);
@@ -596,6 +651,31 @@ fn play_liked(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
 fn play_list(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
     let title = open.items[i].name.clone();
     let wanted = format!("Play {title}");
+    if open.items[i].id.starts_with("list-") {
+        // Spotify recycles sidebar controls as it scrolls. Re-read the title
+        // and owner together before playback, including after paging back.
+        let target = &open.items[i];
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            guard.restore();
+            let (grid, rows) = library(s);
+            if let Some(row) = rows.iter().find(|r| r.id == target.id &&
+                r.title == target.name && owner(&r.sub) == target.sub) {
+                return row.play.as_ref().is_some_and(invoke);
+            }
+            let Some(grid) = grid else { return false };
+            let shown: Vec<_> = rows.iter().filter_map(|r| open.items.iter().position(|e| e.id == r.id)).collect();
+            let step = match (shown.iter().min(), shown.iter().max()) {
+                (Some(&lo), _) if i < lo => -1,
+                (_, Some(&hi)) if i > hi => 1,
+                (None, _) => 0,
+                _ => return false,
+            };
+            if !page(s, &grid, step, None) { return false; }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        return false;
+    }
     // Refresh the row: the sidebar re-renders as it scrolls.
     let row_el = library(s).1.into_iter().find(|r| r.kind == "playlist" && r.id == open.items[i].id).map(|r| r.el)
         .or(open.items[i].open.clone());
@@ -659,4 +739,22 @@ fn liked_track_without_href() {
     assert_ne!(parse("Play Another by A, B", "12 Play").unwrap().0, id);
     assert!(parse("Add to playlist", "12").is_none());
     assert!(parse("Play", "").is_none());
+}
+
+#[test]
+fn playlist_rows_without_ids() {
+    let (key, author) = playlist_label("Night Drive", "Night Drive Playlist • Listener").unwrap();
+    assert_eq!(author, "Listener");
+    assert!(!safe_id(&key, false));
+    assert_eq!(playlist_label("Night Drive ", "Night Drive  Pinned Playlist • Listener").unwrap().0, key);
+    assert_ne!(playlist_label("Night Drive", "Night Drive Playlist • DJ").unwrap().0, key);
+    assert_eq!(playlist_label("My Playlist • Vol 2", "My Playlist • Vol 2 Playlist • Team").unwrap().1, "Team");
+    assert!(playlist_label("Liked Songs", "Liked Songs Pinned Playlist • Listener").is_none());
+    assert!(playlist_label("Record", "Record Album • Artist").is_none());
+    assert!(playlist_label("Artist", "Artist Artist").is_none());
+    assert!(playlist_label("Mix", "Mix Two Playlist • Team").is_none());
+    assert!(playlist_label("", "Playlist • Team").is_none());
+    assert!(playlist_play("Night Drive", "Play Night Drive "));
+    assert!(!playlist_play("Night Drive", "Pause Night Drive"));
+    assert!(!playlist_play("Night Drive", "Play Night Drive 2"));
 }
