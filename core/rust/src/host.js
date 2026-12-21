@@ -1356,11 +1356,28 @@
   new MutationObserver(() => { wantSpotify(); updateClock() })
     .observe(document.documentElement, {attributes:true, attributeFilter:['data-layout']})
   wantSpotify()
-  // Glass asks Windows to blur what is behind the window. The theme's own tint sits on top.
+  // Clear is a Glass preference. Keep both sliders intact for regular Glass.
+  const clearRow = document.createElement('label')
+  const clearToggle = document.createElement('input')
+  clearToggle.type = 'checkbox'
+  clearToggle.id = 'clearGlass'
+  clearRow.append(clearToggle, 'Clear')
+  clearRow.title = 'Remove background tint and blur'
+  get('#contrast').closest('label').before(clearRow)
+  try { clearToggle.checked = localStorage.getItem('waves.glass.clear') === '1' } catch {}
   let backdrop
   const syncBackdrop = () => {
-    const next = panel.dataset.theme === 'glass' ? 'backdrop:blur' : 'backdrop:none'
+    const glass = panel.dataset.theme === 'glass'
+    const clear = glass && clearToggle.checked
+    clearRow.hidden = !glass
+    panel.toggleAttribute('data-clear', clear)
+    get('#density').disabled = get('#opacity').disabled = clear
+    const next = glass && !clear ? 'backdrop:blur' : 'backdrop:none'
     if (next !== backdrop) send(backdrop = next)
+  }
+  clearToggle.onchange = () => {
+    syncBackdrop()
+    try { localStorage.setItem('waves.glass.clear', clearToggle.checked ? '1' : '0') } catch {}
   }
   new MutationObserver(syncBackdrop).observe(panel, {attributes:true, attributeFilter:['data-theme']})
   syncBackdrop()
