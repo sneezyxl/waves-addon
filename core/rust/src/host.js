@@ -109,7 +109,7 @@
   let artworkOnly = false, expanded = false, idle = false
   const measure = () => {
     const shape = (artworkOnly || idle) && !panel.hidden ? 'art' :
-      expanded && innerWidth >= 720 ? 'wide' : shapeFor(innerWidth)
+      innerWidth >= 720 && (expanded || !appearance.hidden || !library.hidden || !lyricsPane.hidden) ? 'wide' : shapeFor(innerWidth)
     if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
     const banner = shape === 'banner' && !panel.hidden
     const card = panel.hidden ? waiting : panel
@@ -204,10 +204,12 @@
   // A native drag on mouse-down swallows clicks. Wait for movement on the artwork.
   let press, pendingDouble
   function changeView(tile) {
-    expanded = !tile && (artworkOnly || !expanded)
+    const collapse = !tile && !artworkOnly && innerWidth >= 720 && root.dataset.layout === 'wide'
+    expanded = !tile && !collapse && (artworkOnly || !expanded)
     artworkOnly = tile
     if (!sound.hidden) speaker.click()
     if (!library.hidden) save.click()
+    if (collapse && !lyrics.hidden) temporarily(() => expand.click())
     measure()
     fitTitles()
   }
@@ -300,7 +302,7 @@
     setTimeout(() => { if (root.dataset.acted === action.id) delete root.dataset.acted }, 420)
   }
   for (const art of [cover, placeholder]) {
-    art.title = 'Drag to move · Hold, then swipe toward an action · Double-click for controls or banner · Triple-click for artwork only'
+    art.title = 'Drag to move · Hold, then swipe toward an action · Double-click for controls or banner · Triple-click for artwork only · B on tile for library'
     art.addEventListener('pointerdown', e => {
       if (e.button !== 0) return
       clearTimeout(pendingDouble)
@@ -353,9 +355,15 @@
     }, {passive: false})
   }
   window.liked = text => notify(text)
-  // Keys on the tile: Space play/pause, Left/Right previous/next, L like.
+  // Keys on the tile: B library, Space play/pause, Left/Right previous/next, L like.
   document.addEventListener('keydown', e => {
     if (!tileMode() || e.ctrlKey || e.altKey || e.metaKey) return
+    if (e.key.toLowerCase() === 'b') {
+      e.preventDefault()
+      changeView(false)
+      save.click()
+      return
+    }
     const id = {' ': 'play', ArrowRight: 'next', ArrowLeft: 'prev', l: 'like', L: 'like'}[e.key]
     const i = dialActions.findIndex(a => a.id === id)
     if (i < 0) return
@@ -512,14 +520,16 @@
 
   // Search runs inside the Spotify Desktop app the person is signed in to. Waves only
   // shows its results and presses Spotify's own Play buttons. No Web API login.
-  save.title = save.ariaLabel = 'Search'
+  save.title = save.ariaLabel = 'Search, Liked Songs and playlists'
+  save.querySelector('svg').innerHTML = '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>'
+  library.addEventListener('focusin', e => { lastFocus = e.target })
   library.removeAttribute('aria-labelledby')
-  library.ariaLabel = 'Search'
+  library.ariaLabel = 'Spotify library'
   library.onsubmit = e => e.preventDefault()
-  library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search" placeholder="What do you want to play?" maxlength="120" autocomplete="off" spellcheck="false">' +
+  library.innerHTML = '<div id="spotifySearch"><input type="search" aria-label="Search" placeholder="Search Spotify" maxlength="120" autocomplete="off" spellcheck="false">' +
     '<button type="button" id="openSearch" title="Open this search in Spotify">Open</button></div>' +
-    '<div id="results" role="list" aria-live="polite"></div>' +
-    '<div id="shortcuts"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>'
+    '<div id="shortcuts" role="group" aria-label="Library views"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>' +
+    '<div id="results" role="group" aria-label="Spotify results" aria-live="polite"></div>'
   const query = get('#spotifySearch input'), results = get('#results')
   const groups = [['track','Songs'],['artist','Artists'],['album','Albums'],['playlist','Playlists']]
   let pending, shown = null
@@ -549,13 +559,13 @@
   let caret = null
   query.addEventListener('blur', () => { caret = [query.selectionStart, query.selectionEnd] })
   window.refocusSearch = () => {
-    if (library.hidden || document.activeElement === query) return
+    if (library.hidden || shelf || document.activeElement === query) return
     query.focus()
     if (caret) query.setSelectionRange(...caret)
   }
   get('#openSearch').onclick = () => send(term() ? 'spotify:search:' + term() : 'spotify:home')
   window.searchResults = r => {
-    if (library.hidden || shelf || r.term !== term()) return
+    if ((library.hidden && !resumeLibrary) || shelf || r.term !== term()) return
     shown = r.term
     if (r.error) return status(r.error)
     if (!r.items.length) return status(r.recent ? 'No recent searches yet.' : 'No results in Spotify.')
@@ -577,14 +587,13 @@
         const b = document.createElement('button')
         b.type = 'button'
         b.className = 'result'
-        b.setAttribute('role','listitem')
         const name = document.createElement('span')
         name.textContent = item.name
         const sub = document.createElement('small')
         sub.textContent = item.sub || (r.recent ? label.slice(0,-1) : '')
         b.append(name, sub)
         b.title = 'Play ' + item.name
-        b.onclick = () => { send('play:' + item.i + ':' + item.id); notify('Playing ' + item.name) }
+        b.onclick = () => { send('play:' + item.i + ':' + item.id); notify('Requested ' + item.name) }
         parts.push(b)
       }
     }
@@ -626,7 +635,6 @@
     const b = document.createElement('button')
     b.type = 'button'
     b.className = 'result'
-    b.setAttribute('role','listitem')
     const name = document.createElement('span')
     name.textContent = item.name
     b.append(name)
@@ -640,7 +648,7 @@
       b.onclick = () => openShelf('genre', item)
     } else {
       b.title = 'Play ' + item.name
-      b.onclick = () => { send('pick:' + item.i + ':' + item.id); notify('Playing ' + item.name) }
+      b.onclick = () => { send('pick:' + item.i + ':' + item.id); notify('Requested ' + item.name) }
     }
     return b
   }
@@ -659,11 +667,11 @@
   }
   results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
   window.shelfItems = r => {
-    if (library.hidden || !shelf || r.view !== shelf.view) return
+    if ((library.hidden && !resumeLibrary) || !shelf || r.view !== shelf.view) return
     shelf.loading = false
     results.querySelector('.shelfMore')?.remove()
     if (r.error) {
-      if (!shelf.count) return status(r.error)
+      if (!shelf.count) { shelf.done = true; return status(r.error) }
       shelf.done = true
       return
     }
@@ -687,7 +695,7 @@
     shelf.count += rows.length
     shelf.done = r.done || (!!r.from && !rows.length)
     // Keep going while the list is still too short to scroll.
-    if (nearEnd()) loadMore()
+    if (!library.hidden && nearEnd()) loadMore()
   }
   function closeExtras(except) {
     temporarily(() => {
@@ -702,16 +710,35 @@
         !library.hidden || !sound.hidden) return
     temporarily(() => expand.click())
   }
+  // Interruptions keep the live list and any in-flight response. A deliberate
+  // close starts fresh next time, so Spotify can refresh its library.
+  let resumeLibrary = false, returnFromVolume = false, lastFocus, scroll = 0
+  // Settings hides the list with CSS before its mutation observer fires.
+  settings.addEventListener('click', () => {
+    if (appearance.hidden && !library.hidden) scroll = results.scrollTop
+  }, true)
   save.onclick = () => {
     if (library.hidden) closeExtras(save)
+    if (!library.hidden && appearance.hidden) scroll = results.scrollTop
     library.hidden = !library.hidden
     save.setAttribute('aria-expanded',String(!library.hidden))
     if (!library.hidden) {
-      query.focus()
-      query.select()
-      ask()
+      returnFromVolume = false
+      if (root.dataset.layout === 'banner') measure()
+      if (resumeLibrary) {
+        resumeLibrary = false
+        results.scrollTop = scroll
+        const target = library.contains(lastFocus) ? lastFocus : get('#shortcuts [aria-pressed=true]') || query
+        target.focus({preventScroll:true})
+        if (shelf && nearEnd()) loadMore()
+      } else {
+        query.focus()
+        query.select()
+        ask()
+      }
     } else {
-      clearTimeout(pending)
+      resumeLibrary = automatic && !!current && (!appearance.hidden || returnFromVolume)
+      if (!resumeLibrary) clearTimeout(pending)
       if (!automatic) restoreLyrics()
     }
   }
@@ -730,11 +757,20 @@
   }
   new MutationObserver(onAppearance)
     .observe(appearance, {attributes:true, attributeFilter:['hidden']})
+  // A banner temporarily unfolds for rich panels. Re-measure even when
+  // banner CSS initially hides the requested panel and its size is unchanged.
+  const panelObserver = new MutationObserver(measure)
+  for (const box of [library, lyrics, appearance]) {
+    panelObserver.observe(box, {attributes:true, attributeFilter:['hidden']})
+  }
   // Spotify Desktop owns the volume. Read it when the panel opens and while it stays open,
   // so changes made in Spotify show up here too.
   let poll, lastLevel = 50
   speaker.onclick = () => {
-    if (sound.hidden) closeExtras(speaker)
+    if (sound.hidden) {
+      if (!library.hidden) returnFromVolume = true
+      closeExtras(speaker)
+    }
     sound.hidden = !sound.hidden
     speaker.setAttribute('aria-expanded',String(!sound.hidden))
     clearInterval(poll)
@@ -743,12 +779,15 @@
       level.focus()
       send('volume?')
       poll = setInterval(() => { if (!level.matches(':active')) send('volume?') }, 1500)
-    } else if (!automatic) restoreLyrics()
+    } else if (!automatic) {
+      if (returnFromVolume && resumeLibrary) save.click()
+      else restoreLyrics()
+    }
   }
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || !appearance.hidden || appearance.contains(e.target)) return
     if (!sound.hidden) speaker.click()
-    else if (!library.hidden) save.click()
+    else if (!library.hidden) { save.click(); save.focus({preventScroll:true}) }
     else if (!lyrics.hidden) expand.click()
   })
   level.ariaLabel = 'Spotify volume'
@@ -880,7 +919,11 @@
       send(lyricsWanted ? 'pane:on' : 'pane:off')
       if (!lyricsWanted) { active = false; send('lyrics:off') }
     }
-    if (!lyrics.hidden) { closeExtras(expand); loadLines() }
+    if (!lyrics.hidden) {
+      returnFromVolume = resumeLibrary = false
+      closeExtras(expand)
+      loadLines()
+    }
     updateClock()
   })
   // Called by core when the person drags the window taller while lyrics are closed.
@@ -980,6 +1023,8 @@
       stopBench('session-lost')
       activeSchedule = replay = null
       beforeSettings = null
+      returnFromVolume = resumeLibrary = false
+      clearTimeout(pending)
       clearTimeout(pendingDouble)
       artworkOnly = expanded = false
       closeExtras()
@@ -1006,7 +1051,6 @@
       activeSchedule = replay = null
       displayed = []
       requested = false
-      if (!library.hidden) temporarily(() => save.click())
     }
     if (event.type === 'lyrics_updated') return showLines(event)
     if (event.type === 'timeline_tick' && p.trackId !== current?.trackId) return
