@@ -622,8 +622,12 @@
     '<div id="shortcuts" role="group" aria-label="Library views"><button type="button" id="browse">Browse</button><button type="button" id="liked">Liked Songs</button><button type="button" id="lists">Playlists</button></div>' +
     '<div id="results" role="group" aria-label="Spotify results" aria-live="polite"></div>'
   const query = get('#spotifySearch input'), results = get('#results')
-  const groups = [['track','Songs'],['artist','Artists'],['album','Albums'],['playlist','Playlists']]
-  let pending, shown = null
+  const kinds = {track:'Song', artist:'Artist', album:'Album', playlist:'Playlist', show:'Podcast',
+    episode:'Episode', audiobook:'Audiobook', user:'Profile'}
+  // Playlists and albums open their songs right here, and artists their page (Popular,
+  // Discography...), like Spotify opens them.
+  const opens = item => item.kind === 'playlist' || item.kind === 'album' || item.kind === 'artist'
+  let pending, shown = null, filter = 'all'
   const term = () => query.value.trim()
   function status(text) {
     const p = document.createElement('p')
@@ -635,6 +639,7 @@
     clearTimeout(pending)
     leaveShelf()
     shown = null
+    filter = 'all'
     status(term() ? 'Searching Spotify…' : 'Loading recent searches…')
     send('find:' + term())
   }
@@ -655,36 +660,69 @@
     if (caret) query.setSelectionRange(...caret)
   }
   get('#openSearch').onclick = () => send(term() ? 'spotify:search:' + term() : 'spotify:home')
+  // Spotify's filters (All, Songs, Playlists...) as a row of chips above the results.
+  function filterRow(list, on) {
+    const row = document.createElement('div')
+    row.className = 'searchFilters'
+    row.setAttribute('role', 'group')
+    row.ariaLabel = 'Filter results'
+    for (const f of list) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = f.name
+      b.setAttribute('aria-pressed', String(f.id === on))
+      b.onclick = () => {
+        if (f.id === filter) return
+        filter = f.id
+        for (const other of row.children) other.setAttribute('aria-pressed', String(other === b))
+        const p = document.createElement('p')
+        p.className = 'searchStatus'
+        p.textContent = 'Loading ' + f.name + '…'
+        results.replaceChildren(row, p)
+        send('filter:' + f.id)
+      }
+      row.append(b)
+    }
+    return row
+  }
+  const sectionOf = item => item.section || kinds[item.kind] + 's'
+  // Results keep Spotify's own sections and order: Top result, Songs, Artists, Playlists,
+  // "Featuring …" and the rest, each under the heading Spotify gives it.
   window.searchResults = r => {
     if ((library.hidden && !resumeLibrary) || shelf || r.term !== term()) return
     shown = r.term
-    if (r.error) return status(r.error)
-    if (!r.items.length) return status(r.recent ? 'No recent searches yet.' : 'No results in Spotify.')
-    const parts = []
-    if (r.recent) {
-      const h = document.createElement('strong')
-      h.textContent = 'Recent searches'
-      parts.push(h)
+    if (r.filter) filter = r.filter
+    const chips = r.filters?.length ? [filterRow(r.filters, filter)] : []
+    if (r.error || !r.items.length) {
+      status(r.error || (r.recent ? 'No recent searches yet.' : 'No results in Spotify.'))
+      results.prepend(...chips)
+      return
     }
-    for (const [kind,label] of groups) {
-      const items = r.items.filter(item => item.kind === kind)
-      if (!items.length) continue
-      if (!r.recent) {
-        const h = document.createElement('strong')
-        h.textContent = label
-        parts.push(h)
-      }
-      for (const item of items) {
+    const parts = [...chips]
+    const order = r.recent ? ['Recent searches'] : [...new Set(r.items.map(sectionOf))]
+    for (const label of order) {
+      const h = document.createElement('strong')
+      h.textContent = label
+      parts.push(h)
+      for (const item of r.recent ? r.items : r.items.filter(item => sectionOf(item) === label)) {
         const b = document.createElement('button')
         b.type = 'button'
         b.className = 'result'
         const name = document.createElement('span')
         name.textContent = item.name
         const sub = document.createElement('small')
-        sub.textContent = item.sub || (r.recent ? label.slice(0,-1) : '')
+        // Like Spotify's cards: the kind, then who made it.
+        sub.textContent = item.kind === 'track' ? item.sub || kinds.track
+          : [kinds[item.kind], item.sub].filter(Boolean).join(' • ')
         b.append(name, sub)
-        b.title = 'Play ' + item.name
-        b.onclick = () => { send('play:' + item.i + ':' + item.id); notify('Requested ' + item.name) }
+        if (!r.recent && opens(item)) {
+          b.classList.add('opens')
+          b.title = 'Open ' + item.name
+          b.onclick = () => openList(item, 'search')
+        } else {
+          b.title = 'Play ' + item.name
+          b.onclick = () => { send('play:' + item.i + ':' + item.id); notify('Requested ' + item.name) }
+        }
         parts.push(b)
       }
     }
@@ -698,6 +736,40 @@
   // Each view looks the way Spotify shows it: Browse and a category's cards are tiles,
   // Liked Songs and Playlists are lists (like Spotify's track list and Your Library).
   const paintLook = () => { results.dataset.look = shelf && /^(browse|genre)$/.test(shelf.view) ? 'grid' : 'list' }
+  // A playlist or album's songs, opened from Playlists, a Browse category or search.
+  // Back returns to where it was opened, the way Spotify's own Back does.
+  function openList(item, from) {
+    clearTimeout(pending)
+    const parent = from === 'search' ? {view:'search'} : {view:shelf.view, title:shelf.title}
+    for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',
+      String(name === (parent.view === 'genre' ? 'browse' : parent.view)))
+    // 'open' until Spotify says what it opened: a song list or an artist's page.
+    shelf = {view:'open', done:true, loading:true, count:0, title:item.name, parent}
+    results.dataset.shelf = 'open'
+    paintLook()
+    results.scrollTop = 0
+    status('Loading ' + item.name + '…')
+    send('shelf:' + (from === 'search' ? 'found:' : 'open:') + item.i + ':' + item.id)
+  }
+  function goBack() {
+    const parent = shelf?.parent
+    if (!parent || parent.view === 'search') return ask()
+    shelf = {view:parent.view, done:true, loading:true, count:0, title:parent.title}
+    results.dataset.shelf = parent.view
+    paintLook()
+    status('Loading ' + (parent.title || titles[parent.view]) + '…')
+    send('shelf:back')
+  }
+  function backButton() {
+    const back = document.createElement('button')
+    back.type = 'button'
+    back.className = 'result shelfBack'
+    const to = shelf.parent?.view === 'search' ? 'Search' : shelf.parent?.title || titles[shelf.parent?.view] || 'Back'
+    back.textContent = '‹ ' + to
+    back.title = 'Back to ' + to
+    back.onclick = goBack
+    return back
+  }
   function leaveShelf() {
     shelf = null
     delete results.dataset.shelf
@@ -707,7 +779,7 @@
     clearTimeout(pending)
     const tab = view === 'genre' ? 'browse' : view
     for (const [name,button] of Object.entries(tabs)) button.setAttribute('aria-pressed',String(name === tab))
-    shelf = {view, done:false, loading:true, count:0}
+    shelf = {view, done:false, loading:true, count:0, title:view === 'genre' ? genre.name : titles[view]}
     results.dataset.shelf = view
     paintLook()
     results.scrollTop = 0
@@ -738,6 +810,10 @@
     if (item.kind === 'genre') {
       b.title = 'Show ' + item.name
       b.onclick = () => openShelf('genre', item)
+    } else if (opens(item) && /^(lists|genre|artist)$/.test(shelf.view)) {
+      b.classList.add('opens')
+      b.title = 'Open ' + item.name
+      b.onclick = () => openList(item, 'shelf')
     } else {
       b.title = 'Play ' + item.name
       b.onclick = () => { send('pick:' + item.i + ':' + item.id); notify('Requested ' + item.name) }
@@ -763,13 +839,19 @@
   }).observe(results)
   results.addEventListener('scroll', () => { if (shelf && nearEnd()) loadMore() }, {passive:true})
   window.shelfItems = r => {
-    if ((library.hidden && !resumeLibrary) || !shelf || r.view !== shelf.view) return
+    if ((library.hidden && !resumeLibrary) || !shelf) return
+    if (shelf.view === 'open' && /^(tracks|artist)$/.test(r.view)) {
+      shelf.view = results.dataset.shelf = r.view
+      shelf.done = false
+    }
+    if (r.view !== shelf.view) return
     shelf.loading = false
     results.querySelector('.shelfMore')?.remove()
     if (r.error) {
       if (!shelf.count) {
         shelf.done = shelf.failed = true
         status(r.error)
+        if (shelf.parent) results.prepend(backButton())
         if (shelf.view === 'liked' || shelf.view === 'lists') {
           const view = shelf.view
           const retry = document.createElement('button')
@@ -783,10 +865,28 @@
       shelf.done = true
       return
     }
-    const rows = r.items.map(shelfRow)
+    // An artist's page keeps Spotify's headings: Popular, Discography, Fans also like...
+    const rows = []
+    for (const item of r.items) {
+      if (shelf.view === 'artist' && item.section && item.section !== shelf.section) {
+        const h = document.createElement('strong')
+        h.textContent = shelf.section = item.section
+        rows.push(h)
+      }
+      rows.push(shelfRow(item))
+    }
     if (!r.from) {
       const parts = []
-      if (shelf.view === 'genre') {
+      if (shelf.view === 'tracks' || shelf.view === 'artist') {
+        parts.push(backButton())
+        const play = document.createElement('button')
+        play.type = 'button'
+        play.className = 'result shelfBack shelfPlay'
+        play.textContent = '▶ Play ' + shelf.title
+        play.title = 'Play ' + shelf.title + ' in Spotify'
+        play.onclick = () => { send('pick:0:*'); notify('Requested ' + shelf.title) }
+        parts.push(play)
+      } else if (shelf.view === 'genre') {
         const back = document.createElement('button')
         back.type = 'button'
         back.className = 'result shelfBack'
@@ -800,7 +900,7 @@
     } else {
       results.append(...rows)
     }
-    shelf.count += rows.length
+    shelf.count += r.items.length
     shelf.done = r.done || (!!r.from && !rows.length)
     // Keep going while the list is still too short to scroll.
     if (!library.hidden && nearEnd()) loadMore()
@@ -1214,6 +1314,33 @@
   motion.addEventListener('change', reportMotion)
   get('#smooth').addEventListener('input', reportMotion)
   reportMotion()
+
+  // Moving to the next lyric line: the browser's own smooth scroll is a quick
+  // ~200 ms swipe that the eye can't follow. Glide instead, easing in and out over
+  // about half a second, so the reader's eye travels with the line. A wheel or drag
+  // stops the glide at once; reduced motion keeps the instant jump.
+  const scrollLyrics = lyrics.scrollTo.bind(lyrics)
+  let glide = 0
+  const stopGlide = () => cancelAnimationFrame(glide)
+  lyrics.scrollTo = (options, y) => {
+    stopGlide()
+    if (typeof options !== 'object' || options.behavior !== 'smooth' || reduced()) return scrollLyrics(options, y)
+    const from = lyrics.scrollTop
+    const to = Math.max(0, Math.min(options.top ?? from, lyrics.scrollHeight - lyrics.clientHeight))
+    const distance = to - from
+    if (Math.abs(distance) < 1) return
+    const duration = Math.min(900, 420 + Math.abs(distance) * 2.5)
+    const begun = performance.now()
+    const ease = t => t < 0.5 ? 4*t*t*t : 1 - (2 - 2*t)**3 / 2
+    const step = now => {
+      const t = Math.min(1, (now - begun) / duration)
+      lyrics.scrollTop = from + distance * ease(t)
+      if (t < 1) glide = requestAnimationFrame(step)
+    }
+    glide = requestAnimationFrame(step)
+  }
+  lyrics.addEventListener('wheel', stopGlide, {passive: true})
+  lyrics.addEventListener('pointerdown', stopGlide)
   // In the banner, text that does not fit runs past like a news ticker instead: a second copy
   // follows the first, so the loop never shows a gap.
   const TICKER_GAP = 40

@@ -17,16 +17,35 @@ use windows::{
 type El = IUIAutomationElement;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum View { Liked, Lists, Browse, Genre }
+pub enum View { Liked, Lists, Browse, Genre, Tracks, Artist }
 
 impl View {
     fn name(self) -> &'static str {
-        match self { View::Liked => "liked", View::Lists => "lists", View::Browse => "browse", View::Genre => "genre" }
+        match self { View::Liked => "liked", View::Lists => "lists", View::Browse => "browse", View::Genre => "genre", View::Tracks => "tracks", View::Artist => "artist" }
     }
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Want { Open(View), Genre(String), More }
+pub enum Want {
+    Open(View), Genre(String), More,
+    // Open a playlist or album from the open view (Playlists or a Browse category), or from
+    // the last search, and list its songs. Back returns to the view it was opened from.
+    Item(usize, String), Found(usize, String), Back,
+}
+
+// A search result to open, handed over by the search worker (see search.rs).
+pub struct Found {
+    pub kind: &'static str,
+    pub id: String,
+    pub name: String,
+    pub open: Option<El>,
+}
+
+fn pair(s: &str) -> Option<(usize, String)> {
+    let (i, id) = s.split_once(':')?;
+    let i = i.parse().ok()?;
+    safe_id(id, true).then(|| (i, id.to_owned()))
+}
 
 /// What the page asked for after "shelf:".
 pub fn want(s: &str) -> Option<Want> {
@@ -35,6 +54,9 @@ pub fn want(s: &str) -> Option<Want> {
         "lists" => Some(Want::Open(View::Lists)),
         "browse" => Some(Want::Open(View::Browse)),
         "more" => Some(Want::More),
+        "back" => Some(Want::Back),
+        _ if s.starts_with("open:") => pair(&s[5..]).map(|(i, id)| Want::Item(i, id)),
+        _ if s.starts_with("found:") => pair(&s[6..]).map(|(i, id)| Want::Found(i, id)),
         _ => {
             let id = s.strip_prefix("genre:")?;
             safe_id(id, true).then(|| Want::Genre(id.to_owned()))
@@ -80,6 +102,8 @@ struct Entry {
     play: Option<El>,
     // Something to click that opens the item inside Spotify (a library row or card link).
     open: Option<El>,
+    // The heading Spotify shows it under on pages made of sections (an artist's page).
+    section: String,
 }
 
 pub struct Shelf {
@@ -89,6 +113,18 @@ pub struct Shelf {
     done: bool,
     // The live element Spotify scrolls (Liked Songs grid or library list).
     anchor: Option<El>,
+    // Name of the song grid Spotify shows for this list (Liked Songs or a playlist page).
+    grid: String,
+    // The playlist or album whose songs this is, and the view it was opened from.
+    list: Option<(&'static str, String)>,
+    parent: Option<Box<Shelf>>,
+}
+
+impl Shelf {
+    fn new(view: View, title: &str) -> Shelf {
+        Shelf { view, title: title.into(), items: Vec::new(), done: false, anchor: None,
+            grid: title.into(), list: None, parent: None }
+    }
 }
 
 // ---------- small UIA helpers ----------
@@ -296,7 +332,7 @@ fn read_lists(s: &Spotify, shelf: &mut Shelf) -> usize {
     let before = shelf.items.len();
     for r in rows {
         if r.kind != "playlist" || r.title.is_empty() || shelf.items.iter().any(|e| e.id == r.id) { continue; }
-        shelf.items.push(Entry { kind: "playlist", id: r.id, name: r.title, sub: owner(&r.sub), play: None, open: Some(r.el) });
+        shelf.items.push(Entry { kind: "playlist", id: r.id, name: r.title, sub: owner(&r.sub), play: None, open: Some(r.el), section: String::new() });
     }
     shelf.items.len() - before
 }
@@ -371,7 +407,7 @@ fn liked_rows(s: &Spotify, grid: &El) -> Vec<Entry> {
             track
         };
         if out.iter().any(|e: &Entry| e.id == id) { continue; }
-        out.push(Entry { kind: "track", id, name: title, sub: artists, play: r.play, open: None });
+        out.push(Entry { kind: "track", id, name: title, sub: artists, play: r.play, open: None, section: String::new() });
     }
     out
 }
@@ -421,11 +457,12 @@ fn open_liked(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
     let grid = grid.ok_or("Spotify didn't open Liked Songs in time.")?;
     // Start from the top, whatever Spotify was scrolled to.
     if page(s, &grid, 0, None) { std::thread::sleep(Duration::from_millis(250)); }
-    let mut shelf = Shelf { view: View::Liked, title, items: Vec::new(), done: false, anchor: Some(grid.clone()) };
+    let mut shelf = Shelf::new(View::Liked, &title);
+    shelf.anchor = Some(grid.clone());
     let end = Instant::now() + Duration::from_secs(3);
     loop {
         guard.restore();
-        if let Some(fresh) = liked_grid(s, &shelf.title) { shelf.anchor = Some(fresh); }
+        if let Some(fresh) = liked_grid(s, &shelf.grid) { shelf.anchor = Some(fresh); }
         let rows = liked_rows(s, shelf.anchor.as_ref().unwrap_or(&grid));
         if !rows.is_empty() || Instant::now() >= end { merge(&mut shelf, rows); break; }
         std::thread::sleep(Duration::from_millis(100));
@@ -448,7 +485,7 @@ fn page_links(s: &Spotify, kinds: &[&str]) -> Vec<Entry> {
         let play = plays.iter().find(|(label, _)| *label == format!("Play {n}")).map(|p| p.1.clone());
         let sub = match k { "playlist" => "Playlist", "album" => "Album", "show" => "Podcast",
             "episode" => "Episode", "audiobook" => "Audiobook", "artist" => "Artist", _ => "" };
-        out.push(Entry { kind: k, id, name: n, sub: sub.into(), play, open: Some(l) });
+        out.push(Entry { kind: k, id, name: n, sub: sub.into(), play, open: Some(l), section: String::new() });
         if out.len() >= 80 { break; }
     }
     out
@@ -472,7 +509,7 @@ fn open_browse(s: &Spotify, guard: &Focus) -> Result<Shelf, &'static str> {
     }
     if items.is_empty() { return Err("Spotify didn't show Browse in time."); }
     for e in &mut items { e.sub.clear(); }
-    Ok(Shelf { view: View::Browse, title: "Browse".into(), items, done: true, anchor: None })
+    Ok(Shelf { items, done: true, ..Shelf::new(View::Browse, "Browse") })
 }
 
 const CARDS: &[&str] = &["playlist", "album", "show", "audiobook", "episode", "artist"];
@@ -496,7 +533,7 @@ fn open_genre(s: &Spotify, guard: &Focus, last: Option<&Shelf>, id: &str) -> Res
         if !items.is_empty() { break; }
     }
     if items.is_empty() { return Err("Spotify didn't show that category in time."); }
-    Ok(Shelf { view: View::Genre, title, items, done: true, anchor: None })
+    Ok(Shelf { items, done: true, ..Shelf::new(View::Genre, &title) })
 }
 
 // ---------- jobs ----------
@@ -505,10 +542,12 @@ fn json(shelf: &Shelf, from: usize) -> serde_json::Value {
     serde_json::json!({
         "view": shelf.view.name(),
         "title": shelf.title,
+        "kind": shelf.list.as_ref().map(|l| l.0),
+        "parent": shelf.parent.as_ref().map(|p| p.view.name()),
         "from": from,
         "done": shelf.done,
         "items": shelf.items.iter().enumerate().skip(from).map(|(i, e)| serde_json::json!({
-            "i": i, "kind": e.kind, "id": e.id, "name": e.name, "sub": e.sub,
+            "i": i, "kind": e.kind, "id": e.id, "name": e.name, "sub": e.sub, "section": e.section,
         })).collect::<Vec<_>>(),
     })
 }
@@ -525,17 +564,20 @@ fn usable(s: &Spotify) -> Result<(), &'static str> {
 }
 
 /// Open a view, or load more rows of the open one. Returns the rows the page hasn't seen.
-pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, proxy: &Proxy) -> serde_json::Value {
+pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, found: Option<Found>, proxy: &Proxy) -> serde_json::Value {
     let label = match &want {
         Want::Open(v) => v.name(),
         Want::Genre(_) => "genre",
+        // The page replies with the view it opened; an error goes to whichever is waiting.
+        Want::Item(..) | Want::Found(..) => "open",
+        Want::Back => shelf.as_ref().and_then(|t| t.parent.as_ref()).map(|p| p.view.name()).unwrap_or("back"),
         Want::More => shelf.as_ref().map(|x| x.view.name()).unwrap_or("more"),
     };
     if let Err(text) = usable(s) { return failure(label, text); }
     let guard = Focus::new(s.pid, proxy);
     let out = match want {
         Want::Open(View::Lists) => {
-            let mut fresh = Shelf { view: View::Lists, title: "Playlists".into(), items: Vec::new(), done: false, anchor: None };
+            let mut fresh = Shelf::new(View::Lists, "Playlists");
             // Start the sidebar from the top so the list in Waves starts there too.
             let (grid, _) = library(s);
             if let Some(g) = &grid { if page(s, g, 0, None) { std::thread::sleep(Duration::from_millis(200)); } }
@@ -565,6 +607,27 @@ pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, proxy: &Proxy) ->
             Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
             Err(text) => failure(label, text),
         },
+        Want::Item(i, id) => match shelf.take() {
+            None => failure(label, "Open Playlists or Browse again."),
+            Some(parent) => match open_item(s, &guard, &parent, i, &id) {
+                Ok(mut fresh) => {
+                    fresh.parent = Some(Box::new(parent));
+                    let v = json(&fresh, 0);
+                    *shelf = Some(fresh);
+                    v
+                }
+                Err(text) => { *shelf = Some(parent); failure(label, text) }
+            },
+        },
+        Want::Found(..) => match found {
+            None => failure(label, "Search again, Spotify moved on from those results."),
+            Some(f) if !opens(f.kind) => failure(label, "Only playlists, albums and artists open here."),
+            Some(f) => match open_any(s, &guard, f.kind, &f.id, &f.name, f.open) {
+                Ok(fresh) => { let v = json(&fresh, 0); *shelf = Some(fresh); v }
+                Err(text) => failure(label, text),
+            },
+        },
+        Want::Back => back(s, &guard, shelf),
         Want::More => match shelf.as_mut() {
             None => failure(label, "Pick Liked Songs or Playlists again."),
             Some(open) if open.done => json(open, open.items.len()),
@@ -578,7 +641,7 @@ pub fn run(s: &Spotify, want: Want, shelf: &mut Option<Shelf>, proxy: &Proxy) ->
 fn more(s: &Spotify, guard: &Focus, open: &mut Shelf) -> serde_json::Value {
     let from = open.items.len();
     let anchor = match open.view {
-        View::Liked => liked_grid(s, &open.title).or(open.anchor.clone()),
+        View::Liked | View::Tracks => liked_grid(s, &open.grid).or(open.anchor.clone()),
         _ => library(s).0.or(open.anchor.clone()),
     };
     let Some(anchor) = anchor else {
@@ -588,14 +651,14 @@ fn more(s: &Spotify, guard: &Focus, open: &mut Shelf) -> serde_json::Value {
     // Two tries: Spotify renders new rows a moment after it scrolls.
     let mut added = 0;
     for _ in 0..2 {
-        let edge = match open.view { View::Liked => open.items.last().and_then(|e| e.play.clone()), _ => open.items.last().and_then(|e| e.open.clone()) };
+        let edge = match open.view { View::Liked | View::Tracks => open.items.last().and_then(|e| e.play.clone()), _ => open.items.last().and_then(|e| e.open.clone()) };
         if !page(s, &anchor, 1, edge.as_ref()) { break; }
         let end = Instant::now() + Duration::from_millis(700);
         while added == 0 && Instant::now() < end {
             guard.restore();
             std::thread::sleep(Duration::from_millis(120));
             added = match open.view {
-                View::Liked => { let rows = liked_rows(s, &anchor); merge(open, rows) }
+                View::Liked | View::Tracks => { let rows = liked_rows(s, &anchor); merge(open, rows) }
                 _ => read_lists(s, open),
             };
         }
@@ -609,14 +672,21 @@ fn more(s: &Spotify, guard: &Focus, open: &mut Shelf) -> serde_json::Value {
 /// Spotify's own Play button can't be reached.
 pub fn pick(s: Option<&Spotify>, shelf: Option<&mut Shelf>, i: usize, id: &str, proxy: &Proxy) -> (bool, Option<String>) {
     let Some(open) = shelf else { return (false, None) };
+    if id == "*" { return play_all(s, open, proxy); }
     let Some(entry) = open.items.get(i).filter(|e| e.id == id) else { return (false, None) };
     let uri = (matches!(entry.kind, "track" | "artist" | "album" | "playlist") && safe_id(&entry.id, false)).then(|| format!("{}:{}", entry.kind, entry.id));
     let Some(s) = s else { return (false, uri) };
     if usable(s).is_err() { return (false, uri); }
     let guard = Focus::new(s.pid, proxy);
     let ok = match open.view {
-        View::Liked => play_liked(s, &guard, open, i),
+        View::Liked | View::Tracks => play_liked(s, &guard, open, i),
         View::Lists => play_list(s, &guard, open, i),
+        // The artist page re-renders as Spotify plays; use the row's live button.
+        View::Artist => {
+            let e = &open.items[i];
+            page_entries(s).into_iter().find(|f| f.kind == e.kind && f.id == e.id && f.section == e.section)
+                .and_then(|f| f.play).or(e.play.clone()).is_some_and(|b| invoke(&b))
+        }
         _ => open.items[i].play.as_ref().is_some_and(invoke),
     };
     guard.settle(Duration::from_millis(400));
@@ -626,7 +696,7 @@ pub fn pick(s: Option<&Spotify>, shelf: Option<&mut Shelf>, i: usize, id: &str, 
 // Play inside Liked Songs, so the songs after it keep playing from there.
 fn play_liked(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
     let id = open.items[i].id.clone();
-    let Some(grid) = liked_grid(s, &open.title) else { return false };
+    let Some(grid) = liked_grid(s, &open.grid) else { return false };
     // Spotify drops rows that are scrolled far away. Page toward the song until it's back.
     for _ in 0..40 {
         guard.restore();
@@ -647,38 +717,41 @@ fn play_liked(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
     false
 }
 
+// Find a playlist's current row in the Your Library sidebar, paging the sidebar toward it.
+// Spotify recycles sidebar controls as it scrolls, so the title and owner are checked again.
+fn lib_row(s: &Spotify, guard: &Focus, open: &Shelf, i: usize) -> Option<LibRow> {
+    let target = &open.items[i];
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        guard.restore();
+        let (grid, mut rows) = library(s);
+        let hashed = target.id.starts_with("list-");
+        if let Some(at) = rows.iter().position(|r| r.id == target.id &&
+            (!hashed || r.title == target.name && owner(&r.sub) == target.sub)) {
+            return Some(rows.swap_remove(at));
+        }
+        let grid = grid?;
+        let shown: Vec<_> = rows.iter().filter_map(|r| open.items.iter().position(|e| e.id == r.id)).collect();
+        let step = match (shown.iter().min(), shown.iter().max()) {
+            (Some(&lo), _) if i < lo => -1,
+            (_, Some(&hi)) if i > hi => 1,
+            (None, _) => 0,
+            _ => return None,
+        };
+        if !page(s, &grid, step, None) { return None; }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    None
+}
+
 fn play_list(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
     let title = open.items[i].name.clone();
     let wanted = format!("Play {title}");
+    let found = lib_row(s, guard, open, i);
     if open.items[i].id.starts_with("list-") {
-        // Spotify recycles sidebar controls as it scrolls. Re-read the title
-        // and owner together before playback, including after paging back.
-        let target = &open.items[i];
-        let end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < end {
-            guard.restore();
-            let (grid, rows) = library(s);
-            if let Some(row) = rows.iter().find(|r| r.id == target.id &&
-                r.title == target.name && owner(&r.sub) == target.sub) {
-                return row.play.as_ref().is_some_and(invoke);
-            }
-            let Some(grid) = grid else { return false };
-            let shown: Vec<_> = rows.iter().filter_map(|r| open.items.iter().position(|e| e.id == r.id)).collect();
-            let step = match (shown.iter().min(), shown.iter().max()) {
-                (Some(&lo), _) if i < lo => -1,
-                (_, Some(&hi)) if i > hi => 1,
-                (None, _) => 0,
-                _ => return false,
-            };
-            if !page(s, &grid, step, None) { return false; }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        return false;
+        return found.and_then(|r| r.play).is_some_and(|b| invoke(&b));
     }
-    // Refresh the row: the sidebar re-renders as it scrolls.
-    let row_el = library(s).1.into_iter().find(|r| r.kind == "playlist" && r.id == open.items[i].id).map(|r| r.el)
-        .or(open.items[i].open.clone());
-    let Some(row_el) = row_el else { return false };
+    let Some(row_el) = found.map(|r| r.el).or(open.items[i].open.clone()) else { return false };
     // A Play button on the library row itself plays without changing Spotify's page.
     if let Some(row) = row_of(s, &row_el).and_then(|r| s.snapshot(&r)) {
         let mut all = Vec::new();
@@ -693,6 +766,176 @@ fn play_list(s: &Spotify, guard: &Focus, open: &mut Shelf, i: usize) -> bool {
     invoke(&button)
 }
 
+// "Play <playlist>" at the top of an opened list: Spotify's own big Play button on that page.
+fn play_all(s: Option<&Spotify>, open: &mut Shelf, proxy: &Proxy) -> (bool, Option<String>) {
+    if !matches!(open.view, View::Tracks | View::Artist) { return (false, None) }
+    let uri = open.list.as_ref().filter(|(_, id)| safe_id(id, false)).map(|(k, id)| format!("{k}:{id}"));
+    let Some(s) = s else { return (false, uri) };
+    if usable(s).is_err() { return (false, uri); }
+    let guard = Focus::new(s.pid, proxy);
+    let ok = press_play(s, &open.title, open.view == View::Artist);
+    guard.settle(Duration::from_millis(400));
+    (ok, uri)
+}
+
+// The big Play button of the page Spotify shows. An artist's is labelled just "Play".
+fn press_play(s: &Spotify, title: &str, bare: bool) -> bool {
+    let wanted = format!("Play {}", title.trim());
+    main_view(s).is_some_and(|scope| {
+        let buttons = find_typed(s, &scope, UIA_ButtonControlTypeId);
+        buttons.iter().find(|b| name(b).trim() == wanted)
+            .or_else(|| bare.then(|| buttons.iter().find(|b| name(b).trim() == "Play")).flatten())
+            .is_some_and(invoke)
+    })
+}
+
+// ---------- a playlist or album's songs ----------
+
+fn grid_names(s: &Spotify) -> Vec<String> {
+    main_view(s).map(|scope| find_typed(s, &scope, UIA_DataGridControlTypeId).iter().map(name).collect()).unwrap_or_default()
+}
+
+// The song grid of the page Spotify just opened: named like the list, or else the one grid
+// that wasn't on the page before the click.
+fn opened_grid(s: &Spotify, title: &str, before: &[String]) -> Option<El> {
+    let scope = main_view(s)?;
+    let grids = find_typed(s, &scope, UIA_DataGridControlTypeId);
+    if let Some(g) = grids.iter().find(|g| name(g).trim().eq_ignore_ascii_case(title.trim())) { return Some(g.clone()); }
+    grids.into_iter().find(|g| {
+        let n = name(g);
+        n.trim() != "Your Library" && n.trim() != "Search results" && !before.contains(&n)
+    })
+}
+
+// A card or link for this item on Spotify's current page.
+fn find_link(s: &Spotify, kind: &str, id: &str) -> Option<El> {
+    let scope = main_view(s)?;
+    find_typed(s, &scope, UIA_HyperlinkControlTypeId).into_iter()
+        .find(|l| link(&value(l)).is_some_and(|(k, i)| k == kind && i == id))
+}
+
+fn opens(kind: &str) -> bool { matches!(kind, "playlist" | "album" | "artist") }
+
+// What Spotify's artist page shows, in its sections: Popular songs, Discography, Featuring,
+// Fans also like, Appears on... read with the same section reader as search results.
+fn page_entries(s: &Spotify) -> Vec<Entry> {
+    let Some(snap) = main_view(s).and_then(|m| s.snapshot(&m)) else { return Vec::new() };
+    crate::search::parse(&snap).0.into_iter()
+        .filter_map(|it| {
+            let kind = *KINDS.iter().find(|k| **k == it.kind.name())?;
+            Some(Entry { kind, id: it.id, name: it.name, sub: it.sub, play: it.play, open: it.open, section: it.section })
+        }).collect()
+}
+
+fn open_artist(s: &Spotify, guard: &Focus, id: &str, title: &str, el: Option<El>) -> Result<Shelf, &'static str> {
+    let before: Vec<(String, String)> = page_entries(s).into_iter().map(|e| (e.kind.to_owned(), e.id)).collect();
+    let clicked = el.is_some_and(|e| invoke_up(s, &e)) || find_link(s, "artist", id).is_some_and(|l| invoke(&l));
+    if !clicked { return Err("Spotify moved on from that page. Search again."); }
+    // The page is ready once its songs are on screen and it isn't the page we left.
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut items = Vec::new();
+    let mut last = 0;
+    while Instant::now() < end {
+        guard.restore();
+        std::thread::sleep(Duration::from_millis(150));
+        let now = page_entries(s);
+        let changed = now.iter().map(|e| (e.kind.to_owned(), e.id.clone())).collect::<Vec<_>>() != before;
+        let songs = now.iter().any(|e| e.kind == "track");
+        // Two reads in a row with the same count: Spotify finished drawing the sections.
+        if changed && songs && now.len() == last { items = now; break; }
+        last = if changed { now.len() } else { 0 };
+        if changed && songs { items = now; }
+    }
+    if items.is_empty() { return Err("Spotify didn't open that artist in time."); }
+    // Picking an artist plays them too, like Spotify's Play on their page.
+    let _ = press_play(s, title, true);
+    let mut shelf = Shelf::new(View::Artist, title);
+    shelf.items = items;
+    shelf.done = true;
+    shelf.list = Some(("artist", id.to_owned()));
+    Ok(shelf)
+}
+
+// A playlist, album or artist: its song list, or the artist's page.
+fn open_any(s: &Spotify, guard: &Focus, kind: &'static str, id: &str, title: &str, el: Option<El>) -> Result<Shelf, &'static str> {
+    if kind == "artist" { open_artist(s, guard, id, title, el) } else { open_tracks(s, guard, kind, id, title, el) }
+}
+
+fn open_tracks(s: &Spotify, guard: &Focus, kind: &'static str, id: &str, title: &str, el: Option<El>) -> Result<Shelf, &'static str> {
+    let before = grid_names(s);
+    let clicked = el.is_some_and(|e| invoke_up(s, &e))
+        || find_link(s, kind, id).is_some_and(|l| invoke(&l));
+    if !clicked { return Err("Spotify moved on from that page. Open the list again."); }
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut grid = None;
+    while grid.is_none() && Instant::now() < end {
+        guard.restore();
+        std::thread::sleep(Duration::from_millis(100));
+        grid = opened_grid(s, title, &before);
+    }
+    let grid = grid.ok_or("Spotify didn't open that list in time.")?;
+    if page(s, &grid, 0, None) { std::thread::sleep(Duration::from_millis(200)); }
+    let mut shelf = Shelf::new(View::Tracks, title);
+    shelf.grid = name(&grid).trim().to_owned();
+    shelf.anchor = Some(grid.clone());
+    shelf.list = Some((kind, id.to_owned()));
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        guard.restore();
+        if let Some(fresh) = liked_grid(s, &shelf.grid) { shelf.anchor = Some(fresh); }
+        let rows = liked_rows(s, shelf.anchor.as_ref().unwrap_or(&grid));
+        if !rows.is_empty() || Instant::now() >= end { merge(&mut shelf, rows); break; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if shelf.items.is_empty() { return Err("That list opened, but Waves couldn't read any songs."); }
+    Ok(shelf)
+}
+
+// Open item i of Playlists or a Browse category.
+fn open_item(s: &Spotify, guard: &Focus, open: &Shelf, i: usize, id: &str) -> Result<Shelf, &'static str> {
+    let entry = open.items.get(i).filter(|e| e.id == id).ok_or("Open the list again.")?;
+    if !opens(entry.kind) { return Err("Only playlists, albums and artists open here."); }
+    let el = match open.view {
+        View::Lists => lib_row(s, guard, open, i).map(|r| r.el).or(entry.open.clone()),
+        // Spotify re-renders cards: a fresh link beats the one read earlier.
+        _ => find_link(s, entry.kind, &entry.id).or(entry.open.clone()),
+    };
+    open_any(s, guard, entry.kind, &entry.id, &entry.name, el)
+}
+
+// Spotify's own Back button, so its page matches the list Waves goes back to.
+fn go_back(s: &Spotify) -> bool {
+    let Some(root) = s.root() else { return false };
+    find_typed(s, &root, UIA_ButtonControlTypeId).iter().find(|b| name(b).trim() == "Go back").is_some_and(invoke)
+}
+
+fn back(s: &Spotify, guard: &Focus, shelf: &mut Option<Shelf>) -> serde_json::Value {
+    let Some(mut parent) = shelf.as_mut().and_then(|t| t.parent.take()).map(|b| *b) else {
+        return failure("back", "Nothing to go back to.");
+    };
+    let pressed = go_back(s);
+    if pressed && matches!(parent.view, View::Genre | View::Artist) {
+        // The page's cards render again; pick up their live Play buttons and links.
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            guard.restore();
+            std::thread::sleep(Duration::from_millis(120));
+            let fresh = if parent.view == View::Artist { page_entries(s) } else { page_links(s, CARDS) };
+            if fresh.is_empty() { continue; }
+            for e in &mut parent.items {
+                if let Some(f) = fresh.iter().find(|f| f.kind == e.kind && f.id == e.id) {
+                    e.play = f.play.clone();
+                    e.open = f.open.clone();
+                }
+            }
+            break;
+        }
+    }
+    let v = json(&parent, 0);
+    *shelf = Some(parent);
+    v
+}
+
 #[test]
 fn shelf_wants() {
     assert_eq!(want("liked"), Some(Want::Open(View::Liked)));
@@ -701,6 +944,13 @@ fn shelf_wants() {
     assert_eq!(want("genre:../x"), None);
     assert_eq!(want("genre:"), None);
     assert_eq!(want("nope"), None);
+    assert_eq!(want("open:3:37i9dQZF1DX"), Some(Want::Item(3, "37i9dQZF1DX".into())));
+    assert_eq!(want("open:0:list-00ff"), Some(Want::Item(0, "list-00ff".into())));
+    assert_eq!(want("found:2:abc"), Some(Want::Found(2, "abc".into())));
+    assert_eq!(want("back"), Some(Want::Back));
+    assert_eq!(want("open:x:abc"), None);
+    assert_eq!(want("open:1:a/b"), None);
+    assert!(opens("playlist") && opens("album") && opens("artist") && !opens("track"));
 }
 
 #[test]
