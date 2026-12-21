@@ -10,7 +10,7 @@ use tao::{
     window::{ResizeDirection, Window, WindowSizeConstraints},
 };
 
-pub const MIN_WIDTH: f64 = 320.;
+pub const MIN_WIDTH: f64 = 280.;
 // Wide enough to stretch across a screen edge as a banner (host.js switches layout at 720).
 pub const MAX_WIDTH: f64 = 3840.;
 const DEFAULT_WIDTH: f64 = 390.;
@@ -80,6 +80,9 @@ pub struct Layout {
     // Content height in CSS px and whether the lyrics pane can take extra height.
     natural: f64,
     pub grow: bool,
+    // The library has its own session height. Browsing must never change lyric preferences.
+    pub library: bool,
+    library_extra: f64,
     pub artwork_only: bool,
     // Start size (physical width, height) and time of a panel or idle spring.
     pub spring: Option<((i32, i32), Instant)>,
@@ -100,7 +103,7 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, asked: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, library: false, library_extra: 0., artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, asked: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
@@ -119,7 +122,13 @@ impl Layout {
     }
 
     fn height(&self) -> f64 {
-        self.natural + if self.grow { self.chosen.extra } else { 0. }
+        self.natural + if self.library { self.library_extra } else if self.grow { self.chosen.extra } else { 0. }
+    }
+
+    fn limits(&self) -> (f64, f64) {
+        if self.library { (-80., 3840.) }
+        else if self.grow { (MIN_EXTRA, MAX_EXTRA) }
+        else { (0., MAX_EXTRA) }
     }
 
     pub fn start(&mut self, side: bool) {
@@ -131,7 +140,9 @@ impl Layout {
 
     // Apply the page's content height. The extra height goes to the lyrics pane.
     pub fn fit(&mut self, height: u32, grow: bool, zoom: f64) {
-        self.natural = height.clamp(56, 540) as f64;
+        // The monitor work area is the final bound. A fixed 540px cap cropped
+        // wide players and longer settings panels before they reached it.
+        self.natural = height.clamp(56, 4096) as f64;
         self.grow = grow;
         self.zoom = zoom;
     }
@@ -183,13 +194,14 @@ impl Layout {
         let h = work.height() as f64;
         if self.spring.is_none() {
             // Windows' own sizing loop can never drag Waves past the work area either.
-            let bottom = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
+            let (min_extra, max_extra) = self.limits();
+            let bottom = self.natural + min_extra;
             let target = self.target(scale, (work.width() as u32, work.height() as u32));
             window.set_inner_size_constraints(WindowSizeConstraints::new(
                 px(if self.artwork_only { target.width as f64 } else { (MIN_WIDTH * tall).min(w) }),
                 px(if self.artwork_only { target.height as f64 } else { (bottom * tall).ceil().clamp(1., h) }),
                 px((MAX_WIDTH * tall).min(w)),
-                px(((self.natural + MAX_EXTRA) * tall).ceil().min(h)),
+                px(((self.natural + max_extra) * tall).ceil().min(h)),
             ));
         }
         if self.spring.is_none() {
@@ -220,9 +232,9 @@ impl Layout {
             let side = px(self.natural);
             return (side, side, side);
         }
-        let lo = if self.grow { self.natural + MIN_EXTRA } else { self.natural };
-        let pin = if self.grow { 0 } else { px(self.natural) };
-        (px(lo), px(self.natural + MAX_EXTRA), pin)
+        let (min_extra, max_extra) = self.limits();
+        let pin = if self.grow || self.library { 0 } else { px(self.natural) };
+        (px(self.natural + min_extra), px(self.natural + max_extra), pin)
     }
 
     // Record a size the person dragged to. Returns true when lyrics should open to fill it.
@@ -231,14 +243,17 @@ impl Layout {
         let added = logical.height - self.natural;
         let mut next = self.chosen;
         next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH);
-        if self.grow {
+        if self.library && !self.side {
+            let (lo, hi) = self.limits();
+            self.library_extra = added.clamp(lo, hi);
+        } else if self.grow && !self.side {
             next.extra = added.clamp(MIN_EXTRA, MAX_EXTRA);
         }
         if next != self.chosen {
             self.chosen = next;
             self.queue_save();
         }
-        let open = !self.grow && !self.asked && added > OPEN_LYRICS;
+        let open = !self.side && !self.library && !self.grow && !self.asked && added > OPEN_LYRICS;
         if open && self.chosen.extra < 0. {
             self.chosen.extra = 0.;
             self.queue_save();
@@ -347,4 +362,33 @@ fn saved_sizes_stay_in_range() {
     assert_eq!(Chosen::parse(r#"{"width":5000,"lyricsExtra":-400}"#), Chosen { width: MAX_WIDTH, extra: MIN_EXTRA });
     assert_eq!(Chosen::parse(r#"{"width":420,"lyricsExtra":120}"#), Chosen { width: 420., extra: 120. });
     assert!(edge("se").is_some() && edge("x").is_none());
+}
+
+#[test]
+fn library_grows_independently_of_lyrics() {
+    let mut layout = Layout::new(Chosen { width: 1732., extra: -59. }, false);
+    layout.library = true;
+    layout.fit(570, false, 1.);
+    assert_eq!(layout.height_rule(1., 1032.), (490, 1032, 0));
+    layout.start(false);
+    assert!(!layout.dragged(PhysicalSize::new(1732, 760), 1.));
+    assert_eq!(layout.height(), 760.);
+    assert_eq!(layout.chosen.extra, -59.);
+    layout.library = false;
+    layout.fit(461, true, 1.);
+    assert_eq!(layout.height(), 402.);
+    layout.library = true;
+    layout.fit(360, false, 1.);
+    assert_eq!(layout.height(), 550.);
+    assert_eq!(layout.target(1.5, (1920, 720)).height, 720);
+}
+
+#[test]
+fn width_only_drag_does_not_ask_for_lyrics() {
+    let mut layout = Layout::new(Chosen::default(), false);
+    layout.start(true);
+    layout.fit(64, false, 1.);
+    assert!(!layout.dragged(PhysicalSize::new(730, 250), 1.));
+    layout.fit(620, false, 1.);
+    assert_eq!(layout.height(), 620.);
 }

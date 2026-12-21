@@ -298,3 +298,55 @@ html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game])::after
   #library #shortcuts button { font-size:12px }
   #lyric-style button { padding:0 8px }
 }
+
+/* Keep one scroll viewport through loading, browsing and search. The native
+   height preference applies to this viewport alone, independently of lyrics. */
+#library #results, #library #results[data-shelf] {
+  height:calc(198px + var(--library-extra,0px)); max-height:none;
+}
+html[data-layout=compact] #library #results { height:calc(151px + var(--library-extra,0px)) }
+@media (min-width:800px) {
+  #player:has(#library:not([hidden])):not(:has(#appearance:not([hidden]))) {
+    display:grid; grid-template-columns:clamp(340px,38%,510px) minmax(0,1fr);
+    grid-template-rows:1fr auto auto auto; column-gap:24px;
+  }
+  #player:has(#library:not([hidden])) > :is(header,footer,nav,input) { grid-column:1 }
+  #player:has(#library:not([hidden])) nav { width:100% }
+  #library:not([hidden]) {
+    grid-column:2; grid-row:1 / 5; min-width:0; margin:0; padding:0 0 0 24px;
+    border-top:0; border-left:1px solid color-mix(in srgb,currentColor 20%,transparent);
+  }
+  #library #results, #library #results[data-shelf] { height:calc(248px + var(--library-extra,0px)) }
+}
+main { position:relative }
+header, footer, #moveGrip { cursor:grab }
+#moveGrip, .sizeGrip { position:absolute; z-index:2; display:grid; place-items:center }
+#moveGrip { top:0; left:50%; transform:translateX(-50%); width:64px; height:16px }
+#moveGrip::before, .sizeGrip::before {
+  content:""; display:block; border-radius:8px; background:currentColor; opacity:.35;
+}
+#moveGrip::before { width:36px; height:4px }
+#moveGrip:hover::before { opacity:1 }
+.sizeGrip::before { opacity:0 }
+main:hover .sizeGrip::before { opacity:.42 }
+.sizeGrip[data-side=w], .sizeGrip[data-side=e] {
+  width:10px; height:46px; top:50%; transform:translateY(-50%); cursor:ew-resize;
+}
+.sizeGrip[data-side=w] { left:0 }
+.sizeGrip[data-side=e] { right:0 }
+.sizeGrip:is([data-side=w],[data-side=e])::before { width:3px; height:24px }
+.sizeGrip:is([data-side=n],[data-side=s]) { width:48px; height:10px; left:32%; cursor:ns-resize }
+.sizeGrip[data-side=n] { top:0 }
+.sizeGrip[data-side=s] { bottom:0; left:50%; transform:translateX(-50%) }
+.sizeGrip:is([data-side=n],[data-side=s])::before { height:3px; width:26px }
+html[data-layout=art] :is(.sizeGrip,#moveGrip),
+html[data-flush*=w] [data-side=w], html[data-flush*=e] [data-side=e],
+html[data-flush*=s] [data-side=s], html[data-flush*=n] [data-side=n],
+html[data-layout=banner] .sizeGrip:is([data-side=n],[data-side=s]),
+main:has(:is(#appearance,#sound):not([hidden])) .sizeGrip:is([data-side=n],[data-side=s]) { display:none }
+html[data-layout=banner] #moveGrip { height:10px }
+html[data-edge*=w] main [data-side=w]::before, html[data-edge*=e] main [data-side=e]::before,
+html[data-edge*=n] main [data-side=n]::before, html[data-edge*=s] main [data-side=s]::before { opacity:1 }
+@media (prefers-reduced-motion:no-preference) {
+  .sizeGrip::before, #moveGrip::before { transition:opacity .12s ease-out }
+}
