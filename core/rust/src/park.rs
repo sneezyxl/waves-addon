@@ -8,7 +8,7 @@
 // Spotify's brief focus grab while Waves drives its search never counts as opening it.
 use std::{
     path::PathBuf,
-    sync::{atomic::{AtomicU64, Ordering}, Mutex},
+    sync::{atomic::{AtomicU64, AtomicUsize, Ordering}, Mutex},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -16,7 +16,7 @@ use windows_sys::Win32::{
     System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE},
     UI::WindowsAndMessaging::{
         GetForegroundWindow, GetLayeredWindowAttributes, GetSystemMetrics, GetWindowLongW,
-        GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, SetLayeredWindowAttributes,
+        GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, SetLayeredWindowAttributes,
         SetWindowLongW, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, LWA_ALPHA, SM_XVIRTUALSCREEN,
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT,
         WS_EX_LAYERED,
@@ -35,6 +35,8 @@ unsafe impl Send for Parked {}
 static PARKED: Mutex<Option<Parked>> = Mutex::new(None);
 // When Waves last drove Spotify (ms since start). Focus grabs near it are Waves' own.
 static TOUCHED: AtomicU64 = AtomicU64::new(0);
+// The window that had focus when Waves last started driving Spotify.
+static BEFORE: AtomicUsize = AtomicUsize::new(0);
 static START: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn now_ms() -> u64 {
@@ -44,6 +46,14 @@ fn now_ms() -> u64 {
 
 /// Waves is about to drive Spotify, or just did.
 pub fn touch() { TOUCHED.store(now_ms(), Ordering::Relaxed); }
+
+/// Waves starts driving Spotify while `before` has focus.
+pub fn touch_from(before: HWND) {
+    touch();
+    if !before.is_null() { BEFORE.store(before as usize, Ordering::Relaxed); }
+}
+
+fn quiet_for() -> u64 { now_ms().saturating_sub(TOUCHED.load(Ordering::Relaxed)) }
 
 /// Make sure Spotify's page runs. A minimized Spotify is parked first.
 /// Returns false only if it is still minimized afterwards.
@@ -69,7 +79,6 @@ fn park(hwnd: HWND, pid: u32) -> bool {
             _ => Parked { hwnd: hwnd as usize, pid, place, ex: GetWindowLongW(hwnd, GWL_EXSTYLE) },
         };
         save(&saved);
-        guard();
         SetWindowLongW(hwnd, GWL_EXSTYLE, saved.ex | WS_EX_LAYERED as i32);
         SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
         let mut wake = saved.place;
@@ -114,12 +123,18 @@ pub fn release() {
 /// when it gets minimized while Waves runs.
 pub fn watch() {
     recover();
+    // Started with Waves, not at the first park: a new process shows the busy cursor.
+    guard();
     std::thread::spawn(|| {
         let mut front_since: Option<Instant> = None;
+        // Spotify came to the front while Waves was driving it: that is Waves' doing, not
+        // the person opening Spotify, until something else is in front again.
+        let mut stolen = false;
+        let mut handed = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(100));
             let p = *PARKED.lock().unwrap();
-            let Some(p) = p else { front_since = None; continue };
+            let Some(p) = p else { front_since = None; stolen = false; continue };
             let hwnd = p.hwnd as HWND;
             unsafe {
                 if IsWindow(hwnd) == 0 { PARKED.lock().unwrap().take(); forget(); continue; }
@@ -131,11 +146,22 @@ pub fn watch() {
                 }
                 let mut pid = 0;
                 GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
-                let ours = now_ms().saturating_sub(TOUCHED.load(Ordering::Relaxed)) < 1200;
-                if pid != p.pid || ours { front_since = None; continue; }
+                if pid != p.pid { front_since = None; stolen = false; continue; }
+                if front_since.is_none() {
+                    front_since = Some(Instant::now());
+                    stolen = quiet_for() < 1500;
+                }
+                if stolen {
+                    // The search's own hand-back missed a late grab: give focus back here.
+                    let before = BEFORE.load(Ordering::Relaxed) as HWND;
+                    if quiet_for() > 400 && !before.is_null() && handed.elapsed() >= Duration::from_millis(500) {
+                        handed = Instant::now();
+                        SetForegroundWindow(before);
+                    }
+                    continue;
+                }
                 // In front for a moment with Waves not driving it: the person opened it.
-                let since = *front_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= Duration::from_millis(250) {
+                if front_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(250)) {
                     if let Some(p) = PARKED.lock().unwrap().take() { unpark(&p, false); }
                     forget();
                     front_since = None;

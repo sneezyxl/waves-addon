@@ -175,10 +175,10 @@ pub(crate) type Proxy = tao::event_loop::EventLoopProxy<crate::Action>;
 
 impl Focus {
     pub(crate) fn new(spotify: u32, proxy: &Proxy) -> Focus {
-        crate::park::touch();
         let before = unsafe { GetForegroundWindow() };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(before, &mut pid) };
+        if pid == spotify { crate::park::touch() } else { crate::park::touch_from(before) }
         let waves = (pid == std::process::id()).then(|| proxy.clone());
         Focus { before, spotify, waves }
     }
