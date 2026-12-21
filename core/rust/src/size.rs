@@ -65,6 +65,10 @@ pub fn edge(name: &str) -> Option<ResizeDirection> {
         "s" => ResizeDirection::South,
         "e" => ResizeDirection::East,
         "w" => ResizeDirection::West,
+        "ne" => ResizeDirection::NorthEast,
+        "nw" => ResizeDirection::NorthWest,
+        "se" => ResizeDirection::SouthEast,
+        "sw" => ResizeDirection::SouthWest,
         _ => return None,
     })
 }
@@ -76,6 +80,10 @@ pub struct Layout {
     pub grow: bool,
     // The library has its own session height. Browsing must never change lyric preferences.
     pub library: bool,
+    pub wide_lyrics: bool,
+    pub wide_player: bool,
+    pub lyric_height: Option<f64>,
+    pub corner: bool,
     library_height: Option<f64>,
     pub artwork_only: bool,
     // Start size (physical width, height) and time of a panel or idle spring.
@@ -95,7 +103,7 @@ fn px(v: f64) -> Option<PixelUnit> {
 
 impl Layout {
     pub fn new(chosen: Chosen, persist: bool) -> Layout {
-        Layout { chosen, natural: 228., grow: false, library: false, library_height: None, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, save_at: None }
+        Layout { chosen, natural: 228., grow: false, wide_player: false, wide_lyrics: false, lyric_height: None, corner: false, library: false, library_height: None, artwork_only: false, spring: None, zoom: 1., persist, sizing: false, side: false, save_at: None }
     }
 
     // Keep the preferred logical dimensions intact when a monitor temporarily
@@ -114,6 +122,10 @@ impl Layout {
     }
 
     fn height(&self) -> f64 {
+        if self.wide_lyrics {
+            // The slim bar must not inherit the height of the full karaoke view.
+            return self.lyric_height.unwrap_or(self.natural).clamp(74., 4096.);
+        }
         if self.library {
             let (lo, hi) = self.limits();
             return self.library_height.unwrap_or(self.natural).clamp(self.natural + lo, self.natural + hi);
@@ -122,7 +134,9 @@ impl Layout {
     }
 
     fn limits(&self) -> (f64, f64) {
-        if self.library { (-80., 3840.) }
+        if self.wide_lyrics { (74. - self.natural, 4096. - self.natural) }
+        else if self.wide_player { (74. - self.natural, 260. - self.natural) }
+        else if self.library { (-80., 3840.) }
         else if self.grow { (MIN_EXTRA, MAX_EXTRA) }
         else { (0., 0.) }
     }
@@ -132,6 +146,7 @@ impl Layout {
         if self.library && side && self.library_height.is_none() {
             self.library_height = Some(self.height());
         }
+        self.corner = false;
         self.side = side;
         self.spring = None;
         self.sizing = true;
@@ -236,13 +251,15 @@ impl Layout {
         (px(self.natural + min_extra), px(self.natural + max_extra), pin)
     }
 
-    // Each gesture owns only one dimension. A resize never changes the active pane.
+    // Edges edit one dimension. A corner edits both, without toggling a feature.
     pub fn dragged(&mut self, size: PhysicalSize<u32>, scale: f64) {
         let logical: LogicalSize<f64> = size.to_logical(scale * self.zoom);
         let added = logical.height - self.natural;
         let mut next = self.chosen;
-        if self.side { next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH); }
-        if self.library && !self.side {
+        if self.side || self.corner { next.width = logical.width.clamp(MIN_WIDTH, MAX_WIDTH); }
+        if self.wide_lyrics && !self.side {
+            self.lyric_height = Some(logical.height.clamp(74., 4096.));
+        } else if self.library && !self.side {
             let (lo, hi) = self.limits();
             self.library_height = Some(self.natural + added.clamp(lo, hi));
         } else if self.grow && !self.side {
@@ -354,7 +371,8 @@ fn saved_sizes_stay_in_range() {
     assert_eq!(Chosen::parse(r#"{"width":5000,"lyricsExtra":-400}"#), Chosen { width: MAX_WIDTH, extra: MIN_EXTRA });
     assert_eq!(Chosen::parse(r#"{"width":420,"lyricsExtra":120}"#), Chosen { width: 420., extra: 120. });
     assert!(edge("s").is_some() && edge("e").is_some());
-    for name in ["se", "sw", "ne", "nw", "x"] { assert!(edge(name).is_none()); }
+    for name in ["se", "sw", "ne", "nw"] { assert!(edge(name).is_some()); }
+    assert!(edge("x").is_none());
 }
 
 #[test]
@@ -406,4 +424,25 @@ fn a_drag_changes_only_its_own_axis() {
     assert_eq!(layout.height(), 64.);
     layout.fit(620, false, 1.);
     assert_eq!(layout.height(), 620.);
+}
+
+#[test]
+fn slim_lyrics_and_full_lyrics_share_a_drag_but_not_the_saved_card_height() {
+    let mut layout = Layout::new(Chosen { width: 1120., extra: -115. }, false);
+    layout.wide_lyrics = true;
+    layout.fit(74, true, 1.);
+    assert_eq!(layout.height(), 74.);
+    assert_eq!(layout.height_rule(1.25, 1040.), (93,1040,0));
+    layout.start(false);
+    layout.corner = true;
+    layout.dragged(PhysicalSize::new(1250, 260), 1.25);
+    assert_eq!(layout.chosen.width, 1000.);
+    assert_eq!(layout.height(), 208.);
+    layout.fit(442, true, 1.);
+    layout.dragged(PhysicalSize::new(1250, 835), 1.25);
+    assert_eq!(layout.height(), 668.);
+    layout.dragged(PhysicalSize::new(1250, 93), 1.25);
+    layout.fit(74, true, 1.);
+    assert_eq!(layout.target(1.25, (1920,1040)).height, 93);
+    assert_eq!(layout.chosen.extra, -115.);
 }

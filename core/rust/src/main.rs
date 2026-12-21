@@ -636,6 +636,7 @@ fn main() {
                 }
                 s if s.starts_with("dial:pick:") => app.dial.pick(s[10..].parse::<usize>().ok()),
                 s if s.starts_with("dial:close:") => app.dial.close(s[11..].parse::<usize>().ok()),
+                "reset-lyric-height" => app.layout.lyric_height = None,
                 "resize-end" => {
                     app.layout.sizing = false;
                     app.fit_screen();
@@ -644,6 +645,7 @@ fn main() {
                     if let Some(edge) = size::edge(&s[7..]) {
                         let side = matches!(&s[7..], "e" | "w");
                         app.layout.start(side);
+                        app.layout.corner = s[7..].len() == 2;
                         if app.window.drag_resize_window(edge).is_err() {
                             app.layout.sizing = false;
                             app.script("window.endResize?.()");
@@ -651,11 +653,12 @@ fn main() {
                     }
                 }
                 s if s.starts_with("height:") => {
-                    // Private page measurement: height:<css px>:<0 fixed | 1 lyrics | 2 library>[:art]
+                    // Private page measurement: height:<css px>:<0 fixed | 1 lyrics | 2 library | 3 wide lyrics | 4 wide player>[:art]
                     let mut parts = s[7..].split(':');
                     if let Some(Ok(height)) = parts.next().map(str::parse::<u32>) {
                         let pane = parts.next();
-                        let grow = pane == Some("1");
+                        let wide_lyrics = pane == Some("3");
+                        let grow = pane == Some("1") || wide_lyrics;
                         let library = pane == Some("2");
                         let zoom = if smoke && phase > 0 { 1.25 } else { 1.0 };
                         // Animate pane expansion only. Direct manipulation follows
@@ -671,6 +674,8 @@ fn main() {
                         } else if (app.layout.grow != grow || app.layout.library != library) && calm {
                             app.layout.spring_from(&app.window);
                         }
+                        app.layout.wide_lyrics = wide_lyrics;
+                        app.layout.wide_player = pane == Some("4");
                         app.layout.library = library;
                         app.layout.fit(height, grow, zoom);
                         app.fit_screen();

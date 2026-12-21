@@ -115,12 +115,29 @@
   viewSwitch.onclick = () => changeView(false)
   settings.after(viewSwitch)
   const measure = () => {
-    if (innerWidth < 720 && (resizing === 'w' || resizing === 'e')) expanded = true
+    const wide = innerWidth >= 720 && !artworkOnly && !idle && !panel.hidden && appearance.hidden && library.hidden && sound.hidden
+    const singing = wide && !lyricsPane.hidden
+    if (wide && /[ns]/.test(resizing)) {
+      // Height moves between a line, a short transcript and the full player.
+      expanded = innerHeight >= (singing ? 384 : 216)
+    }
     const shape = (artworkOnly || idle) && !panel.hidden ? 'art' :
-      innerWidth >= 720 && (expanded || !appearance.hidden || !library.hidden || !lyricsPane.hidden) ? 'wide' : shapeFor(innerWidth)
+      innerWidth >= 720 && (expanded || !appearance.hidden) ? 'wide' : shapeFor(innerWidth)
     if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
     const banner = shape === 'banner' && !panel.hidden
-    viewSwitch.hidden = innerWidth < 720 || shape === 'art' || panel.hidden || !appearance.hidden || !library.hidden || !lyricsPane.hidden || !sound.hidden
+    viewSwitch.hidden = !wide
+    const strip = singing && banner
+    const transcript = strip && innerHeight >= 144
+    document.documentElement.toggleAttribute('data-wide-player', wide)
+    document.documentElement.toggleAttribute('data-strip', strip && !transcript)
+    const wasTranscript = document.documentElement.hasAttribute('data-transcript')
+    document.documentElement.toggleAttribute('data-transcript', transcript)
+    if (strip && !transcript) paintPager()
+    if (transcript && !wasTranscript || !strip && wasTranscript && !lyricsPane.hidden) requestAnimationFrame(centerLine)
+    if (banner && !sound.hidden) {
+      sound.style.setProperty('--slot-left', titleBox.offsetLeft + 'px')
+      sound.style.setProperty('--slot-width', titleBox.offsetWidth + 'px')
+    }
     const label = banner ? 'Expand player' : 'Use slim bar'
     if (viewSwitch.title !== label) {
       viewSwitch.title = viewSwitch.ariaLabel = label
@@ -130,21 +147,22 @@
     const card = panel.hidden ? waiting : panel
     const content = panel.hidden ? document.querySelector('#quitWaiting') : playerBox
     const flexible = shape !== 'art' && !banner && !panel.hidden && appearance.hidden
-    const browsing = flexible && !library.hidden
+    const browsing = (flexible || banner) && !library.hidden
     const grow = flexible && !browsing && !lyricsPane.hidden
     // Only the banner timeline extends beyond the flow box. Never walk
     // hundreds of result and lyric nodes on every resize frame.
     let lowest = content.getBoundingClientRect().bottom
     if (banner) lowest = Math.max(lowest, seekBar.getBoundingClientRect().bottom)
+    if (banner && browsing) lowest = library.getBoundingClientRect().bottom
     const bottom = lowest - card.getBoundingClientRect().top
-    const height = Math.max(banner ? 56 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (browsing ? libraryExtra : grow ? extra : 0)))
+    const height = Math.max(banner ? 74 : 228, Math.ceil(bottom + parseFloat(getComputedStyle(card).paddingBottom) - (browsing ? libraryExtra : grow ? extra : 0)))
     fitLyrics(grow, height)
     const next = browsing ? Math.max(-80, Math.floor(innerHeight - height)) : 0
     if (next !== libraryExtra) {
       libraryExtra = next
       document.documentElement.style.setProperty('--library-extra', next + 'px')
     }
-    const layout = shape === 'art' ? '88:0:art' : height + ':' + (browsing ? 2 : grow ? 1 : 0)
+    const layout = shape === 'art' ? '88:0:art' : height + ':' + (browsing ? 2 : singing ? 3 : wide ? 4 : grow ? 1 : 0)
     if (layout !== lastLayout) {
       lastLayout = layout
       send('height:' + layout)
@@ -166,7 +184,7 @@
 
   // The page covers the whole window, so Windows never sees the pointer on its border.
   // Edge zones hand resizing to core, which runs the native sizing loop.
-  // One axis per gesture. Even at a rounded corner the nearer edge wins.
+  // Straight edges adjust one dimension. A free corner adjusts both.
   const EDGE = 10
   const grip = document.createElement('div')
   grip.id = 'moveGrip'
@@ -176,7 +194,7 @@
     const handle = document.createElement('div')
     handle.className = 'sizeGrip'
     handle.dataset.side = side
-    handle.title = side === 'w' || side === 'e' ? 'Drag to change width' : 'Drag to resize the library or lyrics'
+    handle.title = side === 'w' || side === 'e' ? 'Drag to change width' : 'Drag to change height or switch player layout'
     panel.append(handle)
   }
   const dimension = document.createElement('div')
@@ -187,24 +205,27 @@
   function showDimension(edge) {
     const horizontal = edge === 'w' || edge === 'e'
     const mode = document.documentElement.dataset.layout
-    const view = !library.hidden ? (innerWidth >= 800 ? 'Two columns' : 'Stacked') :
+    const view = !library.hidden ? (mode === 'banner' ? 'Library' : innerWidth >= 800 ? 'Two columns' : 'Stacked') :
       !lyricsPane.hidden ? 'Lyrics' : !appearance.hidden ? 'Settings' : !sound.hidden ? 'Volume' :
       mode === 'banner' ? 'Slim bar' : 'Player'
-    const hint = horizontal ? 'Width ' + innerWidth + ' · ' + view :
-      'Height ' + innerHeight + ' · ' + (library.hidden ? 'Lyrics' : 'Library')
+    const name = !lyricsPane.hidden && mode === 'banner' ? (innerHeight < 144 ? 'Lyric strip' : 'Transcript') : view
+    const hint = (edge.length === 2 ? innerWidth + ' × ' + innerHeight :
+      (horizontal ? 'Width ' + innerWidth : 'Height ' + innerHeight)) + ' · ' + name
     if (dimension.textContent !== hint) dimension.textContent = hint
     document.documentElement.dataset.edge = edge
   }
   function edgeAt(x, y) {
     if (artworkOnly || idle) return ''
     if (y < 16 && Math.abs(x - innerWidth / 2) < 32) return ''
-    const tall = !panel.hidden && appearance.hidden && sound.hidden && (!library.hidden || !lyricsPane.hidden)
+    const tall = !panel.hidden && appearance.hidden && sound.hidden && (innerWidth >= 720 || !library.hidden || !lyricsPane.hidden)
     const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
     const h = x < innerWidth / 2 ? 'w' : 'e'
     const v = y < innerHeight / 2 ? 'n' : 's'
-    const width = dx <= EDGE && !flush.includes(h)
-    const height = tall && dy <= EDGE && !flush.includes(v)
-    if (width && (!height || dx <= dy)) return h
+    const corner = tall && dx <= 18 && dy <= 18
+    const width = (corner || dx <= EDGE) && !flush.includes(h)
+    const height = tall && (corner || dy <= EDGE) && !flush.includes(v)
+    if (width && height) return v + h
+    if (width) return h
     return height ? v : ''
   }
   window.endResize = () => {
@@ -231,7 +252,7 @@
     event.preventDefault()
     event.stopImmediatePropagation()
     // Widening a card keeps the card. Switching to a bar is an explicit choice.
-    if (innerWidth < 720 && (edge === 'e' || edge === 'w')) expanded = true
+    if (innerWidth < 720 && edge.length === 1 && (edge === 'e' || edge === 'w')) expanded = true
     resizing = edge
     showDimension(edge)
     send('resize:' + edge)
@@ -262,7 +283,7 @@
     artworkOnly = tile
     if (!sound.hidden) speaker.click()
     if (!library.hidden) save.click()
-    if (collapse && !lyrics.hidden) temporarily(() => expand.click())
+    if (!lyrics.hidden) send('reset-lyric-height')
     measure()
     fitTitles()
   }
@@ -437,10 +458,11 @@
   function stopClock() { clearInterval(timer); anchor = null }
   function updateClock() {
     clearInterval(timer)
-    if (!artworkOnly && !lyrics.hidden && anchor?.playing && appearance.hidden && document.documentElement.dataset.layout !== 'banner') {
+    if (!artworkOnly && !lyrics.hidden && anchor?.playing && appearance.hidden) {
       timer = setInterval(() => {
         const positionMs = Math.min(current.durationMs, Math.round(anchor.positionMs + performance.now() - anchor.at))
         receive({type:'timeline_tick',payload:{trackId:current.trackId,playing:true,positionMs}})
+        paintPager()
       }, 100)
     }
   }
@@ -996,6 +1018,7 @@
   cover.addEventListener('error', () => get('#scene').onchange())
   expand.addEventListener('click', () => {
     if (!automatic) {
+      if (lyrics.hidden) send('reset-lyric-height')
       lyricsWanted = !lyrics.hidden
       send(lyricsWanted ? 'pane:on' : 'pane:off')
       if (!lyricsWanted) { active = false; send('lyrics:off') }
@@ -1153,6 +1176,7 @@
       }
       panel.toggleAttribute('data-paused', !p.playing)
       anchor = {...p,at:performance.now()}
+      paintPager()
       updateClock()
     }
     if (event.type === 'track_updated') fitTitles()
@@ -1213,13 +1237,58 @@
   }
   new ResizeObserver(fitTitles).observe(titleBox)
 
+  // The existing lyric rows own timing, including corrections and seeks.
+  // Only the current line occupies the title slot in the slim bar.
+  const pager = document.createElement('button')
+  pager.type = 'button'
+  pager.id = 'lyricPager'
+  const ribbon = document.createElement('span')
+  pager.append(ribbon)
+  titleBox.after(pager)
+  pager.onclick = () => viewSwitch.click()
+  let pagerRow, pagerText, travel = 0, pagerIndex = -1
+  function centerLine() {
+    const row = lyrics.querySelector('p[aria-current]')
+    if (row) lyrics.scrollTop += row.getBoundingClientRect().top - lyrics.getBoundingClientRect().top +
+      (row.offsetHeight - lyrics.clientHeight) / 2
+  }
+  function paintPager(force = false) {
+    if (!document.documentElement.hasAttribute('data-strip') || lyrics.hidden) return
+    const row = lyrics.querySelector('p[aria-current]')
+    const text = row ? row.textContent || '♪' : lyrics.querySelector('#fetchLyrics') ? 'Expand for lyric options' :
+      lyrics.firstElementChild?.matches('p') ? current?.title || '♪' : lyrics.textContent || 'Finding lyrics…'
+    if (force || row !== pagerRow || text !== pagerText) {
+      pagerRow = row
+      pagerText = text
+      pagerIndex = row ? Array.prototype.indexOf.call(lyrics.children, row) : -1
+      ribbon.textContent = text
+      pager.title = text + ' · Expand lyrics'
+      pager.ariaLabel = 'Expand lyrics · ' + text
+      travel = Math.max(0, ribbon.scrollWidth - pager.clientWidth + 1)
+      ribbon.style.transform = ''
+    }
+    const line = displayed[pagerIndex]
+    if (!travel || !line) return
+    const end = displayed[pagerIndex + 1]?.startMs ?? line.endMs ?? current.durationMs
+    const fraction = Math.min(1, Math.max(0, (songNow() - line.startMs) / Math.max(1, end - line.startMs)))
+    // Hold both ends briefly. Reduced motion uses discrete pages with overlap.
+    const page = Math.max(1, pager.clientWidth - 30)
+    const shift = reduced() ? Math.min(travel, page * Math.floor(fraction * (1 + Math.ceil(travel / page)))) :
+      travel * Math.min(1, Math.max(0, (fraction - .10) / .78))
+    ribbon.style.transform = 'translateX(' + (-shift).toFixed(1) + 'px)'
+  }
+  new ResizeObserver(() => paintPager(true)).observe(pager)
+  new MutationObserver(() => paintPager()).observe(lyrics, {
+    childList:true, subtree:true, attributes:true, attributeFilter:['aria-current']
+  })
+
   // Prefer Spotify Desktop's own lyrics while the lyrics pane is open. Core reads them
   // from the signed-in Spotify app and sends them as ordinary lyric lines, so they use
   // this design. LRCLIB stays the fallback when Spotify is closed, minimized or has none.
   // spotifyState: idle (pane closed), waiting (asked Spotify), on, off (use LRCLIB).
   let spotifySent = false, fallback
   function wantSpotify() {
-    const want = !lyrics.hidden && !panel.hidden && !artworkOnly && document.documentElement.dataset.layout !== 'banner'
+    const want = !lyrics.hidden && !panel.hidden && !artworkOnly
     if (want === spotifySent) return
     spotifySent = want
     clearTimeout(fallback)

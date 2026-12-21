@@ -302,7 +302,7 @@ html:not([data-layout=art]) main:is([data-theme=glass],[data-theme=game])::after
 }
 html[data-layout=compact] #library #results { height:calc(151px + var(--library-extra,0px)) }
 @media (min-width:800px) {
-  #player:has(#library:not([hidden])):not(:has(#appearance:not([hidden]))) {
+  html:not([data-layout=banner]) #player:has(#library:not([hidden])):not(:has(#appearance:not([hidden]))) {
     display:grid; grid-template-columns:clamp(340px,38%,510px) minmax(0,1fr);
     grid-template-rows:1fr auto auto auto; column-gap:24px;
   }
@@ -338,7 +338,7 @@ main:hover .sizeGrip::before { opacity:.42 }
 html[data-layout=art] :is(.sizeGrip,#moveGrip),
 html[data-flush*=w] [data-side=w], html[data-flush*=e] [data-side=e],
 html[data-flush*=s] [data-side=s], html[data-flush*=n] [data-side=n],
-main:not(:has(:is(#lyrics,#library):not([hidden]))) .sizeGrip:is([data-side=n],[data-side=s]),
+html:not([data-wide-player]) main:not(:has(:is(#lyrics,#library):not([hidden]))) .sizeGrip:is([data-side=n],[data-side=s]),
 main:has(:is(#appearance,#sound):not([hidden])) .sizeGrip:is([data-side=n],[data-side=s]) { display:none }
 html[data-layout=banner] #moveGrip { height:10px }
 html[data-edge*=w] main [data-side=w]::before, html[data-edge*=e] main [data-side=e]::before,
@@ -356,3 +356,39 @@ html[data-edge] main #resizeHint {
   color:white; background:#17171bf5; font:600 12px/1.4 "Segoe UI",sans-serif;
   font-variant-numeric:tabular-nums; box-shadow:0 2px 10px #0003;
 }
+
+html:is([data-edge=nw],[data-edge=se]) * { cursor:nwse-resize !important }
+html:is([data-edge=ne],[data-edge=sw]) * { cursor:nesw-resize !important }
+#lyricPager { display:none }
+html[data-strip] header section { display:none }
+html[data-strip] header #lyricPager {
+  display:block; flex:1 1 0; min-width:0; height:42px; margin:0; padding:0;
+  text-align:left; white-space:nowrap; overflow:hidden; border-radius:4px;
+  background:transparent; color:inherit; font:650 clamp(16px,1.5vw,21px)/42px "Segoe UI",sans-serif;
+}
+#lyricPager span { display:inline-block; width:max-content; pointer-events:none }
+html:not([data-still]) #lyricPager span { transition:transform .1s linear }
+html[data-transcript][data-layout=banner] #player #lyrics:not([hidden]) {
+  display:block !important; position:absolute; left:0; right:0; top:60px;
+  height:calc(100vh - 78px); margin:0; padding:5px 0; animation:none;
+}
+html[data-transcript] #lyrics p { font-size:18px; margin:5px 0 }
+html[data-layout=banner] #player:has(#sound:not([hidden])) { height:46px; flex-wrap:nowrap }
+html[data-layout=banner] #player:has(#sound:not([hidden])) header section { visibility:hidden }
+html[data-layout=banner] #player #sound:not([hidden]) {
+  position:absolute; left:var(--slot-left); width:var(--slot-width); min-width:0; margin:0; top:4px;
+}
+html[data-layout=banner] #sound input { min-width:0 }
+html[data-wide-player] .sizeGrip[data-side=s] { height:8px }
+
+html[data-layout=banner] #player #library:not([hidden]) {
+  display:grid !important; position:absolute; top:65px; left:0; right:0;
+  grid-template-columns:minmax(200px,1fr) minmax(340px,1fr); column-gap:14px;
+  margin:0; padding:6px 0 0; border:0; min-width:0;
+}
+html[data-layout=banner] #library #shortcuts { margin-top:0 }
+html[data-layout=banner] #library #results {
+  grid-column:1/-1; height:calc(150px + var(--library-extra,0px)); max-height:none;
+}
+html[data-layout=banner] #library #spotifySearch input { min-width:0 }
+html[data-layout=banner] #player #library #results[data-shelf] { max-height:none }
