@@ -675,11 +675,12 @@
       if (!shelf.count) {
         shelf.done = shelf.failed = true
         status(r.error)
-        if (shelf.view === 'liked') {
+        if (shelf.view === 'liked' || shelf.view === 'lists') {
+          const view = shelf.view
           const retry = document.createElement('button')
           retry.type = 'button'
-          retry.textContent = 'Retry Liked Songs'
-          retry.onclick = () => openShelf('liked')
+          retry.textContent = 'Retry ' + titles[view]
+          retry.onclick = () => openShelf(view)
           results.append(retry)
         }
         return
