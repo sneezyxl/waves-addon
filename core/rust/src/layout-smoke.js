@@ -76,6 +76,11 @@
   if (!await fits(['#lyrics','#play'])) return fail('escape-return')
   get('#save').click()
   if (!await fits(['#spotifySearch input','#liked','#lists']) || !get('#sound').hidden) return fail('step5')
+  // At a corner only the closer axis lights up. A fixed player never exposes height.
+  const hoverEdge = (x,y) => get('main').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:x,clientY:y}))
+  hoverEdge(innerWidth-4,innerHeight-5)
+  if ((document.documentElement.dataset.edge || '').length > 1) return fail('diagonal-edge')
+  hoverEdge(innerWidth/2,innerHeight/2)
   // Smoke uses synthetic results only. Keep a scrolled shelf through nested
   // panels and verify a late reply can still populate the interrupted view.
   const populate = view => window.shelfItems({view,from:0,done:true,items:

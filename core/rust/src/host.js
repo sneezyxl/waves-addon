@@ -109,11 +109,24 @@
   // idle: core's automatic artwork tile (see "Idle and hover" below), separate from the
   // person's own triple-click choice.
   let artworkOnly = false, expanded = false, idle = false
+  const viewSwitch = document.createElement('button')
+  viewSwitch.type = 'button'
+  viewSwitch.id = 'playerView'
+  viewSwitch.onclick = () => changeView(false)
+  settings.after(viewSwitch)
   const measure = () => {
+    if (innerWidth < 720 && (resizing === 'w' || resizing === 'e')) expanded = true
     const shape = (artworkOnly || idle) && !panel.hidden ? 'art' :
       innerWidth >= 720 && (expanded || !appearance.hidden || !library.hidden || !lyricsPane.hidden) ? 'wide' : shapeFor(innerWidth)
     if (document.documentElement.dataset.layout !== shape) document.documentElement.dataset.layout = shape
     const banner = shape === 'banner' && !panel.hidden
+    viewSwitch.hidden = innerWidth < 720 || shape === 'art' || panel.hidden || !appearance.hidden || !library.hidden || !lyricsPane.hidden || !sound.hidden
+    const label = banner ? 'Expand player' : 'Use slim bar'
+    if (viewSwitch.title !== label) {
+      viewSwitch.title = viewSwitch.ariaLabel = label
+      viewSwitch.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="' + (banner ? 4 : 9) + '" width="18" height="' + (banner ? 16 : 6) + '" rx="2"/></svg>'
+    }
+    if (resizing) showDimension(resizing)
     const card = panel.hidden ? waiting : panel
     const content = panel.hidden ? document.querySelector('#quitWaiting') : playerBox
     const flexible = shape !== 'art' && !banner && !panel.hidden && appearance.hidden
@@ -139,7 +152,7 @@
   }
   // Give the lyrics pane whatever room the window has beyond the measured content.
   // The pane can also shrink to about 60 px before a drag closes it.
-  const MIN_EXTRA = -116, CLOSE_EXTRA = -100
+  const MIN_EXTRA = -116
   function fitLyrics(grow, natural) {
     const next = grow ? Math.max(MIN_EXTRA, Math.floor(innerHeight - natural)) : 0
     if (next !== extra) {
@@ -153,9 +166,8 @@
 
   // The page covers the whole window, so Windows never sees the pointer on its border.
   // Edge zones hand resizing to core, which runs the native sizing loop.
-  // Corners use the whole 20 px rounded curve, since the window region cuts off a thin strip there.
-  // Top and bottom work while the player shows: dragging taller opens lyrics to fill the room.
-  const EDGE = 10, CORNER = 24
+  // One axis per gesture. Even at a rounded corner the nearer edge wins.
+  const EDGE = 10
   const grip = document.createElement('div')
   grip.id = 'moveGrip'
   grip.title = 'Drag to move Waves · Hold Alt to avoid snapping'
@@ -167,45 +179,66 @@
     handle.title = side === 'w' || side === 'e' ? 'Drag to change width' : 'Drag to resize the library or lyrics'
     panel.append(handle)
   }
-  let resizing = false
-  // Edges docked against the screen (compass letters from setDock) can't be grabbed.
-  let flush = ''
+  const dimension = document.createElement('div')
+  dimension.id = 'resizeHint'
+  dimension.setAttribute('aria-hidden','true')
+  panel.append(dimension)
+  let resizing = '', flush = ''
+  function showDimension(edge) {
+    const horizontal = edge === 'w' || edge === 'e'
+    const mode = document.documentElement.dataset.layout
+    const view = !library.hidden ? (innerWidth >= 800 ? 'Two columns' : 'Stacked') :
+      !lyricsPane.hidden ? 'Lyrics' : !appearance.hidden ? 'Settings' : !sound.hidden ? 'Volume' :
+      mode === 'banner' ? 'Slim bar' : 'Player'
+    const hint = horizontal ? 'Width ' + innerWidth + ' · ' + view :
+      'Height ' + innerHeight + ' · ' + (library.hidden ? 'Lyrics' : 'Library')
+    if (dimension.textContent !== hint) dimension.textContent = hint
+    document.documentElement.dataset.edge = edge
+  }
   function edgeAt(x, y) {
     if (artworkOnly || idle) return ''
     if (y < 16 && Math.abs(x - innerWidth / 2) < 32) return ''
-    const banner = document.documentElement.dataset.layout === 'banner'
-    const tall = !panel.hidden && appearance.hidden && !banner && sound.hidden
+    const tall = !panel.hidden && appearance.hidden && sound.hidden && (!library.hidden || !lyricsPane.hidden)
     const dx = Math.min(x, innerWidth - x), dy = Math.min(y, innerHeight - y)
-    const corner = tall && dx < CORNER && dy < CORNER
-    const v = !tall ? '' : (y < EDGE || corner && y < CORNER) ? 'n' :
-      (y >= innerHeight - EDGE || corner && y >= innerHeight - CORNER) ? 's' : ''
-    const h = (x < EDGE || corner && x < CORNER) ? 'w' : (x >= innerWidth - EDGE || corner && x >= innerWidth - CORNER) ? 'e' : ''
-    return [...v + h].filter(side => !flush.includes(side)).join('')
+    const h = x < innerWidth / 2 ? 'w' : 'e'
+    const v = y < innerHeight / 2 ? 'n' : 's'
+    const width = dx <= EDGE && !flush.includes(h)
+    const height = tall && dy <= EDGE && !flush.includes(v)
+    if (width && (!height || dx <= dy)) return h
+    return height ? v : ''
+  }
+  window.endResize = () => {
+    // A native sizing loop can coalesce WebView resize notifications.
+    if (resizing) measure()
+    resizing = ''
+    delete document.documentElement.dataset.edge
   }
   document.addEventListener('mousemove', event => {
-    if (resizing && !event.buttons) {
-      // The native sizing loop has ended. Dragged to the shortest size: close lyrics.
-      resizing = false
+    if (resizing && event.buttons) return
+    if (resizing) {
+      window.endResize()
       send('resize-end')
-      if (!lyricsPane.hidden && extra <= CLOSE_EXTRA) document.querySelector('#expand').click()
     }
-    const edge = event.buttons ? '' : edgeAt(event.clientX, event.clientY)
-    if (edge && document.documentElement.dataset.edge === edge) return
-    if (edge) document.documentElement.dataset.edge = edge
-    else delete document.documentElement.dataset.edge
+    const edge = event.buttons || event.target.closest('button,input,select,textarea,#moveGrip') ? '' : edgeAt(event.clientX, event.clientY)
+    if (edge && document.documentElement.dataset.edge !== edge) showDimension(edge)
+    else if (!edge) delete document.documentElement.dataset.edge
   })
-  document.addEventListener('mouseleave', () => { delete document.documentElement.dataset.edge })
+  document.addEventListener('mouseleave', () => { if (!resizing) window.endResize() })
   document.addEventListener('mousedown', event => {
     if (event.target.closest('button,input,select,textarea,#moveGrip')) return
     const edge = event.button === 0 && edgeAt(event.clientX, event.clientY)
     if (!edge) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    resizing = true
+    // Widening a card keeps the card. Switching to a bar is an explicit choice.
+    if (innerWidth < 720 && (edge === 'e' || edge === 'w')) expanded = true
+    resizing = edge
+    showDimension(edge)
     send('resize:' + edge)
   }, true)
   document.addEventListener('mousedown', event => {
     if (event.button !== 0 || event.target.closest('button,input,select,textarea,label,a,header img,#placeholder')) return
+    if (event.target.matches('main,#player') && (event.clientY < EDGE || event.clientY >= innerHeight - EDGE)) return
     if (event.target.closest('header,#waiting,#moveGrip,footer') ||
         event.target.matches('main,#player,nav,.actions,.tools')) send('drag')
   })
@@ -803,7 +836,7 @@
   // A banner temporarily unfolds for rich panels. Re-measure even when
   // banner CSS initially hides the requested panel and its size is unchanged.
   const panelObserver = new MutationObserver(measure)
-  for (const box of [library, lyrics, appearance]) {
+  for (const box of [library, lyrics, appearance, sound]) {
     panelObserver.observe(box, {attributes:true, attributeFilter:['hidden']})
   }
   // Spotify Desktop owns the volume. Read it when the panel opens and while it stays open,
@@ -974,10 +1007,6 @@
     }
     updateClock()
   })
-  // Called by core when the person drags the window taller while lyrics are closed.
-  window.growLyrics = () => {
-    if (lyrics.hidden && !panel.hidden && appearance.hidden && library.hidden && sound.hidden && current) expand.click()
-  }
   // Called by the host after the page is rebuilt (hide and restore, reconnect).
   window.resumeLyrics = consent => {
     active = consent === true
