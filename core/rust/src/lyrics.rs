@@ -133,16 +133,27 @@ fn parse_lyricsfile(file: &str) -> Vec<Value> {
     rows.retain_mut(|row| {
         let text_ok = row["text"].as_str().is_some_and(|t| !t.is_empty() && t.len() <= 1024);
         let start = row["startMs"].as_u64();
-        // Keep word timing only when every word has a start inside the line, in order.
-        let parts_ok = row["parts"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(|w| w["startMs"].is_u64()) &&
-            p.windows(2).all(|w| w[0]["startMs"].as_u64() <= w[1]["startMs"].as_u64()));
-        if !parts_ok { if let Some(o) = row.as_object_mut() { o.remove("parts"); } }
         if row["endMs"].as_u64().zip(start).is_some_and(|(e, s)| e <= s) {
             if let Some(o) = row.as_object_mut() { o.remove("endMs"); }
         }
         text_ok && start.is_some()
     });
     rows.sort_by_key(|r| r["startMs"].as_u64());
+    // The line is still usable if its optional word timings are broken.
+    // Validate after sorting so a missing end can use the following line.
+    for i in 0..rows.len() {
+        let start = rows[i]["startMs"].as_u64().unwrap();
+        let next = rows.get(i + 1).and_then(|r| r["startMs"].as_u64()).filter(|&ms| ms > start);
+        let end = rows[i]["endMs"].as_u64().into_iter().chain(next).min().unwrap_or(u64::MAX);
+        let valid = rows[i]["parts"].as_array().is_some_and(|parts| {
+            !parts.is_empty() && parts.iter().all(|word| {
+                word["startMs"].as_u64().is_some_and(|ms| (start..end).contains(&ms))
+            }) && parts.windows(2).all(|w| w[0]["startMs"].as_u64() <= w[1]["startMs"].as_u64())
+        });
+        if !valid {
+            if let Some(row) = rows[i].as_object_mut() { row.remove("parts"); }
+        }
+    }
     rows
 }
 
@@ -500,4 +511,21 @@ fn search_prefers_an_upload_with_word_timing() {
         else { json!([item(203.0, true)]) })).unwrap();
     assert_eq!(outcome, Outcome::Exact);
     assert!(!word_timed(&rows) && rows.len() == 1);
+}
+
+#[test]
+fn bad_word_bounds_keep_the_line_and_its_track() {
+    for invalid in ["14279", "15711", "29000"] {
+        let rows = parse_lyricsfile(&WORD_FILE.replace("14319", invalid));
+        let message = event("fixture", rows);
+        assert_eq!(message["type"], "lyrics_updated");
+        assert_eq!(message["payload"]["trackId"], "fixture");
+        let lines = &message["payload"]["lines"];
+        assert_eq!(lines[0]["startMs"], 14280);
+        assert_eq!(lines[0]["text"], "Yeah");
+        assert!(lines[0].get("parts").is_none());
+        assert_eq!(lines[1]["parts"][0]["startMs"], 27919);
+    }
+    let missing_end = WORD_FILE.replace("  end_ms: 15711\n", "").replace("14319", "27880");
+    assert!(parse_lyricsfile(&missing_end)[0].get("parts").is_none());
 }
