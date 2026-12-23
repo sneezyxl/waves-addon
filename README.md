@@ -2,9 +2,9 @@
 
 A floating Spotify player for Windows. Keep your music in reach while you work, play or browse. Waves uses Spotify Desktop for audio and stays above your other windows.
 
-## [Download Waves for Windows x64](https://github.com/sneezyxl/waves-addon/releases/download/v0.1.0-alpha.2/Waves-Windows-x64.zip)
+## [Download Waves for Windows x64](https://github.com/sneezyxl/waves-addon/releases/download/v0.1.0-alpha.3/Waves-Windows-x64.zip)
 
-[Preview release and checksum](https://github.com/sneezyxl/waves-addon/releases/tag/v0.1.0-alpha.2) · [All releases](https://github.com/sneezyxl/waves-addon/releases)
+[Preview release and checksum](https://github.com/sneezyxl/waves-addon/releases/tag/v0.1.0-alpha.3) · [All releases](https://github.com/sneezyxl/waves-addon/releases)
 
 1. Extract the ZIP and open **Waves.exe**. No installer, terminal or GitHub account required.
 2. Play a song in Spotify Desktop. Waves connects to one Spotify session with a usable timeline.
